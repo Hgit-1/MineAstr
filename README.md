@@ -5,12 +5,17 @@
 > [!IMPORTANT]
 > **AI 制作声明：MineAstr 采用生成式 AI 参与架构设计、编码、UI、文档与测试。** AI 生成或修改的内容由项目维护者审阅、验证并承担最终维护责任。
 
-MineAstr 已拆分为两个独立工程分支。请根据要开发或发布的目标切换到对应分支。
+MineAstr 由两个工程组成，统一放在 `main` 分支的两个子目录中（由原 `astrbot-plugin`、`minecraft-mod` 分支以 subtree 方式合并，保留完整提交历史）。
 
-## 分支
+## 目录结构
 
-- `astrbot-plugin`：AstrBot 插件端，分支根目录就是可安装的 AstrBot 插件目录。
-- `minecraft-mod`：Minecraft NeoForge Mod 端，分支根目录就是 Gradle/NeoForge 工程。
+| 目录 | 内容 | 来源分支 |
+| --- | --- | --- |
+| [`astrbot-plugin/`](astrbot-plugin/) | AstrBot 插件端，目录本身就是可安装的 AstrBot 插件 | `astrbot-plugin`（已含 `fix/issue-2-rag-chunking`，PR #3） |
+| [`minecraft-mod/`](minecraft-mod/) | Minecraft NeoForge Mod 端（Gradle/NeoForge 工程 + `src/agent` Node Mineflayer 运行时） | `minecraft-mod` + `feat/issue-4-server-entity-spike` |
+| `.github/workflows/` | 插件测试与 ZIP、服务端实体实验测试与 ZIP | 由两个分支迁入 |
+
+`feat/issue-4-server-entity-spike` 是 Phase 0 服务端实体实验，配置 `enableServerEntitySpike=false` 默认关闭，不改变现有 Mineflayer 后端与 AstrBot 协议，详见 [ADR 0001](minecraft-mod/docs/decisions/0001-server-entity-spike.md)。
 
 ## 连接方式
 
@@ -25,19 +30,28 @@ Minecraft MineAstr Mod -> ws://AstrBot机器:8765/ws -> AstrBot minecraft 平台
 ## 开发流程
 
 ```powershell
-# 开发 AstrBot 插件
-git switch astrbot-plugin
+# AstrBot 插件：测试
+cd astrbot-plugin
+python -m unittest discover -s tests
 
-# 开发 Minecraft Mod
-git switch minecraft-mod
+# AstrBot 插件：安装时把 astrbot-plugin 目录复制或软链接到 AstrBot 插件目录，并命名为 astrbot_plugin_mineastr
+
+# Minecraft Mod：构建（JDK 21）
+cd minecraft-mod
+.\gradlew.bat build
+
+# Mineflayer Agent 运行时测试（Node.js 22+）
+cd minecraft-mod/src/agent
+npm ci
+npm test
 ```
-
-`main` 只作为索引分支，不承载实际工程代码。
 
 ## 当前版本
 
-- AstrBot 插件：`0.11.4`
-- Minecraft Mod：`0.11.4`
+| 组件 | 代码版本 | 最新 Release |
+| --- | --- | --- |
+| AstrBot 插件 | `v0.12.0-dev.2`（`astrbot-plugin/metadata.yaml`） | `v0.11.4` |
+| Minecraft Mod | `0.12.0-dev.3`（`minecraft-mod/gradle.properties`） | `v0.11.5` |
 
 ## AI 制作声明
 

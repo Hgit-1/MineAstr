@@ -2,9 +2,11 @@ name: Plugin tests and ZIP
 
 on:
   pull_request:
-    branches: [astrbot-plugin]
+    branches: [main]
+    paths: ['astrbot-plugin/**', '.github/workflows/plugin-zip.yml']
   push:
-    branches: [fix/issue-2-rag-chunking]
+    branches: [main]
+    paths: ['astrbot-plugin/**', '.github/workflows/plugin-zip.yml']
 
 permissions:
   contents: read
@@ -21,7 +23,7 @@ jobs:
           python-version: '3.11'
       - name: Build and test the installable archive
         run: |
-          git archive --format=zip --output=astrbot_plugin_mineastr.zip HEAD
+          git archive --format=zip --output=astrbot_plugin_mineastr.zip HEAD:astrbot-plugin
           python -m zipfile -t astrbot_plugin_mineastr.zip
           python -m zipfile -e astrbot_plugin_mineastr.zip "$RUNNER_TEMP/plugin-zip-check"
           cd "$RUNNER_TEMP/plugin-zip-check"

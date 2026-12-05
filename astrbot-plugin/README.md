@@ -67,7 +67,7 @@ websocketUrl = "ws://192.168.1.20:8765/ws"
 
 ## 安装
 
-1. 将本分支仓库目录复制或软链接到 AstrBot 的插件目录，并确保目录名为 `astrbot_plugin_mineastr`。
+1. 将 MineAstr 仓库中的 `astrbot-plugin/` 目录复制或软链接到 AstrBot 的插件目录，并确保目录名为 `astrbot_plugin_mineastr`。
 2. 如果 AstrBot 没有自动安装依赖，请在 AstrBot 环境中运行：
 
 ```bash

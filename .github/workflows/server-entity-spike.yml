@@ -2,9 +2,11 @@ name: Server entity spike tests and ZIP
 
 on:
   pull_request:
-    branches: [minecraft-mod]
+    branches: [main]
+    paths: ['minecraft-mod/**', '.github/workflows/server-entity-spike.yml']
   push:
-    branches: [feat/issue-4-server-entity-spike]
+    branches: [main]
+    paths: ['minecraft-mod/**', '.github/workflows/server-entity-spike.yml']
 
 permissions:
   contents: read
@@ -13,6 +15,9 @@ jobs:
   spike-zip:
     runs-on: ubuntu-latest
     timeout-minutes: 20
+    defaults:
+      run:
+        working-directory: minecraft-mod
     steps:
       - uses: actions/checkout@v7.0.1
         with:
@@ -46,7 +51,7 @@ jobs:
       - uses: actions/upload-artifact@v7.0.2
         with:
           name: mineastr-server-entity-spike-${{ github.sha }}
-          path: build/distributions/*-entity-spike.zip
+          path: minecraft-mod/build/distributions/*-entity-spike.zip
           retention-days: 14
           if-no-files-found: error
       - uses: actions/upload-artifact@v7.0.2
@@ -54,6 +59,6 @@ jobs:
         with:
           name: server-entity-spike-test-evidence-${{ github.sha }}
           path: |
-            build/test-results/test/*.xml
-            run/spike-tests/logs/latest.log
+            minecraft-mod/build/test-results/test/*.xml
+            minecraft-mod/run/spike-tests/logs/latest.log
           retention-days: 14
