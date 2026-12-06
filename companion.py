@@ -30,6 +30,15 @@ def _response_data(response: Any) -> dict[str, Any]:
     return data if isinstance(data, dict) else response
 
 
+def _bounded_int(value: Any, default: int, low: int, high: int) -> int:
+    """Parse a model-proposed number; anything unparseable falls back to ``default``."""
+    try:
+        number = int(value)
+    except (TypeError, ValueError):
+        number = default
+    return max(low, min(high, number))
+
+
 def _completion_text(result: Any) -> str:
     if isinstance(result, str):
         return result.strip()
@@ -253,16 +262,11 @@ class CompanionCoordinator:
                 session["planning_failure_count"] = 0
                 self._save()
                 return
-            # Merge order matters here, and it is deliberate:
-            #   1. the irreversible-action authorisation runs first, so a
-            #      refused/rate-limited action never reaches the queue;
-            #   2. `action_reserved` then yields the turn to the survival run,
-            #      which owns this server while it is active.
-            # Reversing the two would let an unauthorised action slip through
-            # whenever the survival run released the server on the next tick,
-            # and would skip the budget charge for actions that are then
-            # dropped. The authstrbot-plugin line added (1), the survival line
-            # added (2); both edits sat on the same `return`.
+            # Order is deliberate: authorisation runs before the reservation
+            # check. Every proposed action is charged against the hourly budget
+            # even when the survival run then drops it, so a busy server cannot
+            # be used to bypass the limit. Nothing awaits between these two
+            # calls, so the reservation cannot change in between.
             confirmed_irreversible = self._authorize_action(session, task_type)
             if confirmed_irreversible is None:
                 session["next_plan_at"] = self.clock() + self.random_uniform(20, 60)
@@ -344,18 +348,18 @@ class CompanionCoordinator:
         if action == "equip_best":
             return action, {}
         if action == "sleep":
-            return action, {"distance": max(1, min(8, int(raw.get("distance") or 4)))}
+            return action, {"distance": _bounded_int(raw.get("distance"), 4, 1, 8)}
         if action == "inspect_entity":
             entity_id = str(raw.get("entity_id") or "")[:80]
-            return (action, {"entity_id": entity_id, "distance": max(1, min(16, int(raw.get("distance") or 8)))}) if entity_id else ("", {})
+            return (action, {"entity_id": entity_id, "distance": _bounded_int(raw.get("distance"), 8, 1, 16)}) if entity_id else ("", {})
         if action == "wait":
-            return action, {"milliseconds": max(100, min(5000, int(raw.get("milliseconds") or 1000)))}
+            return action, {"milliseconds": _bounded_int(raw.get("milliseconds"), 1000, 100, 5000)}
         if action == "follow_player":
             player = str(raw.get("player_name") or session.get("focus_player") or "")[:16]
             if not player:
                 return "", {}
-            return action, {"player_name": player, "seconds": max(1, min(30, int(raw.get("seconds") or 8))),
-                            "distance": max(2, min(8, int(raw.get("distance") or 3)))}
+            return action, {"player_name": player, "seconds": _bounded_int(raw.get("seconds"), 8, 1, 30),
+                            "distance": _bounded_int(raw.get("distance"), 3, 2, 8)}
         if action not in {"look_at", "goto", "interact_block", "container_inspect"}:
             return "", {}
         try:
