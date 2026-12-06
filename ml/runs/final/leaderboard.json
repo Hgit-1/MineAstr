@@ -1,0 +1,107 @@
+{
+  "root": "ml/runs/final",
+  "launched": 4,
+  "jobs": 4,
+  "threads_per_seed": 2,
+  "dataloader_workers_per_seed": 2,
+  "parallel_processes": 4,
+  "total_cpu_threads_requested": 16,
+  "results": [
+    {
+      "seed": 1,
+      "exit_code": 0,
+      "seconds": 44.0,
+      "out": "ml/runs/final/seed1",
+      "log": "ml/runs/final/seed1/train.log",
+      "val_direction_top1": 0.2914,
+      "val_direction_top1_rule": 0.2114,
+      "val_tactic_top1": 0.6224,
+      "test_direction_top1": 0.2941,
+      "test_tactic_top1": 0.6684,
+      "best_epoch": 32,
+      "dataloader_workers": 2,
+      "torch_threads": 2,
+      "parameters": 14860
+    },
+    {
+      "seed": 2,
+      "exit_code": 0,
+      "seconds": 42.67,
+      "out": "ml/runs/final/seed2",
+      "log": "ml/runs/final/seed2/train.log",
+      "val_direction_top1": 0.2571,
+      "val_direction_top1_rule": 0.2114,
+      "val_tactic_top1": 0.6923,
+      "test_direction_top1": 0.3725,
+      "test_tactic_top1": 0.6632,
+      "best_epoch": 59,
+      "dataloader_workers": 2,
+      "torch_threads": 2,
+      "parameters": 14860
+    },
+    {
+      "seed": 3,
+      "exit_code": 0,
+      "seconds": 44.65,
+      "out": "ml/runs/final/seed3",
+      "log": "ml/runs/final/seed3/train.log",
+      "val_direction_top1": 0.2914,
+      "val_direction_top1_rule": 0.2114,
+      "val_tactic_top1": 0.6469,
+      "test_direction_top1": 0.402,
+      "test_tactic_top1": 0.6211,
+      "best_epoch": 13,
+      "dataloader_workers": 2,
+      "torch_threads": 2,
+      "parameters": 14860
+    },
+    {
+      "seed": 4,
+      "exit_code": 0,
+      "seconds": 42.29,
+      "out": "ml/runs/final/seed4",
+      "log": "ml/runs/final/seed4/train.log",
+      "val_direction_top1": 0.3714,
+      "val_direction_top1_rule": 0.2114,
+      "val_tactic_top1": 0.6608,
+      "test_direction_top1": 0.3824,
+      "test_tactic_top1": 0.6684,
+      "best_epoch": 23,
+      "dataloader_workers": 2,
+      "torch_threads": 2,
+      "parameters": 14860
+    }
+  ],
+  "means": {
+    "val_direction_top1": 0.3028,
+    "val_tactic_top1": 0.6556,
+    "test_direction_top1": 0.3628,
+    "test_tactic_top1": 0.6553
+  },
+  "stdev": {
+    "val_direction_top1": 0.042,
+    "val_tactic_top1": 0.0253
+  },
+  "winner": {
+    "seed": 4,
+    "exit_code": 0,
+    "seconds": 42.29,
+    "out": "ml/runs/final/seed4",
+    "log": "ml/runs/final/seed4/train.log",
+    "val_direction_top1": 0.3714,
+    "val_direction_top1_rule": 0.2114,
+    "val_tactic_top1": 0.6608,
+    "test_direction_top1": 0.3824,
+    "test_tactic_top1": 0.6684,
+    "best_epoch": 23,
+    "dataloader_workers": 2,
+    "torch_threads": 2,
+    "parameters": 14860
+  },
+  "export": {
+    "to": "../auto-survival-mod/src/agent/models/policy-scorer.json",
+    "returncode": 0,
+    "stdout": "{\n  \"out\": \"../auto-survival-mod/src/agent/models/policy-scorer.json\",\n  \"bytes\": 313532,\n  \"parameters\": 14860,\n  \"parity_max_abs_drift\": 1.4e-06\n}",
+    "stderr": ""
+  }
+}

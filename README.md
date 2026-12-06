@@ -138,6 +138,10 @@ pip install -r requirements.txt
 
 0.12.0-dev.2 扩展通用 Agent 工作流：`farm_tend` 扫描成熟的原版及 `CropBlock` 兼容 Mod 作物并逐株收割、消耗真实种子补种和收集掉落物；`collect_items` 批量拾取附近掉落物；`interact_entity` 可拿取指定背包物品后与实体交互；`container_deposit` 可按物品、保留数量和快捷栏策略批量整理入容器。四类动作都会改变世界或物品，必须绑定当前玩家明确确认。
 
+例如「只收小麦，给我留 8 粒种子」会使用 `farm_tend`、`crop_id="minecraft:wheat"` 和 `keep_count=8`。服务端只处理成熟小麦，并在每次收割和补种前核验背包里有多于 8 粒小麦种子；如果只有 8 粒，该株保持原样。其他作物不会被收割。
+
+例如「别砍我院子里的树」可以给本次 Agent 任务附加临时保护区域。`protected_regions_json` 是最多 8 个长方体的 JSON 数组，例如 `[["minecraft:overworld",10,60,-4,18,80,3]]`，两个角坐标均包含在内。院子边界不明确时先确认坐标；同一请求拆成多个会移动或修改世界的任务时，每个任务都应带上相同的区域。临时区域只对相应任务生效，并与管理员预设的禁区叠加。
+
 WorldMind 默认开启同步；`worldmind_sync_seconds` 默认 300。若要让模型辅助整理示范，可配置 `worldmind_provider_id`；留空或模型失败时使用确定性编译器。服务端的 `enablePassiveSkillLearning` 默认关闭，服主启用前必须更新数据告知。原始服务端数据位于世界目录 `data/mineastr/worldmind/snapshot.json`，插件候选技能位于 AstrBot 的 `data/mineastr/worldmind/<server_id>/skills.json`。
 
 陪伴模式将“高层自然语言目标”与“单个可验证动作”分开：模型先调用 `mineastr_manage_companion start/update`，再逐步观察并提交原子任务。原子动作保持串行，主动聊天使用独立循环，因此行走或等待熔炉时仍可以对话。主动发言始终用系统广播显示名，不占用 Agent `chat` 任务槽。会话状态原子保存在 `data/mineastr/companion_sessions.json`，只保留服务器 ID、玩家名、目标、时间和最近动作摘要。
@@ -252,6 +256,10 @@ Minecraft Mod 提供 `enablePrivacyNotice`、`privacyNoticeText` 和 `privacyNot
 - 接入多个 Minecraft 服务器时，工具可以传入 `server_id` 查询指定服务器；只有一个服务器时无需填写。
 - 截图功能需要目标玩家安装客户端 Mod；只安装服务端 Mod 时基础聊天和查询可用，但截图不可用。
 - 命令工具的最终权限完全由 Minecraft Mod 的 `mineastr-common.toml` 决定。默认 `enableCommandTool = false`；不要为了省事把 `allowedCommandRules` 设为 `["*"]`。
+
+## 单人自动生存
+
+规划器会自动加载随插件发布的 [Minecraft 生存 skill](skills/minecraft-survival/SKILL.md)，按当前进度提供原版合成、采矿、维度和避险常识，无需另外安装。模型只提出有证据的目标和 JSON 动作；实际寻路、脱困、避险、基础开局和执行校验由本地代码负责。skill 不增加模型权限，也不执行模型生成的程序。实际进度以 Minecraft 服务器证据为准，见[验收记录](SURVIVAL-ACCEPTANCE.md)。打开 AstrBot 的 MineAstr「生存任务图」视图可查看当前任务子图：箭头显示当前选用的依赖；同一输入可用 `from_any` 列出能够提供同一产出的备选节点，当前来源失效时会重新校验并尝试换边。文字详情列出每个节点实际调用的白名单动作代码、备选来源、阻塞原因与服务端证据。页面每秒请求更新一次，不把未来尚未生成的任务显示成已计划节点。
 
 ## AI 制作声明
 

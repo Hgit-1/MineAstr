@@ -1,0 +1,49 @@
+{
+ "seeds": [
+  {
+   "seed": 1,
+   "val_accuracy": 0.9075,
+   "test_accuracy": 0.9118055555555555,
+   "best_epoch": 33,
+   "parameters": 21748,
+   "pid": 56664,
+   "dataloader_worker_pids": [
+    56722,
+    56726
+   ],
+   "elapsed_seconds": 6.26,
+   "wall_seconds": 7.24
+  },
+  {
+   "seed": 2,
+   "val_accuracy": 0.90875,
+   "test_accuracy": 0.9097222222222222,
+   "best_epoch": 35,
+   "parameters": 21748,
+   "pid": 56665,
+   "dataloader_worker_pids": [
+    56716,
+    56718
+   ],
+   "elapsed_seconds": 6.19,
+   "wall_seconds": 7.17
+  }
+ ],
+ "val_mean": 0.908125,
+ "val_stdev": 0.0006249999999999867,
+ "test_mean": 0.9107638888888889,
+ "test_stdev": 0.001041666666666663,
+ "winner": 2,
+ "config": {
+  "jobs": 2,
+  "max_jobs_cap": 4,
+  "threads_per_seed": 2,
+  "dataloader_workers": 2,
+  "epochs": 40,
+  "hidden": 96,
+  "batch_size": 128,
+  "lr": 0.003,
+  "include_real": true,
+  "device": "cpu"
+ }
+}

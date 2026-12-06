@@ -1,0 +1,1366 @@
+{
+  "seed": 1,
+  "epochs": 60,
+  "hidden": 64,
+  "batch_size": 32,
+  "dataloader_workers": 2,
+  "torch_threads": 2,
+  "parameters": 14860,
+  "train_samples": 1142,
+  "val_samples": 286,
+  "test_samples": 190,
+  "worlds": {
+    "train": 16
+  },
+  "splits": {
+    "068ee1e1-f9e6-4094-a6e8-1ef7815281d8": "train",
+    "0964698d-9282-4803-b823-893c8b58fcbe": "train",
+    "1ff036df-fdea-4f78-a019-883bce483cd0": "train",
+    "2125a954-fbf2-46b6-8450-f48873e0a7bf": "train",
+    "272afc62-e6fa-42e1-9aa1-75e929fc3364": "test",
+    "2ef38260-eb7e-40fb-878e-3f3025748055": "val",
+    "31160450-c45f-4cc6-8652-11e0d09ba93c": "train",
+    "3818fac2-14b6-429e-929c-2d64c371c443": "val",
+    "3a769b03-b9ab-47df-8144-1605cc29cf57": "test",
+    "3c608b51-1809-4aa6-9b1d-1ffbff2e2bb1": "train",
+    "4794cf8f-2dab-4378-bcfe-0b3abb9d5a8e": "val",
+    "546b1117-26c5-495d-a050-008a87f3c336": "train",
+    "588869e5-318f-4591-9284-0f452886b338": "train",
+    "641845da-178c-4e23-a797-42f1df6bf071": "train",
+    "6eed0e72-9b50-44be-a152-09ce30921d34": "train",
+    "8db2c3a6-ceff-4066-9a4d-0b172df9ade5": "val",
+    "a930e0f3-8f54-4330-b2b6-cf53cd6fbb77": "train",
+    "addf014b-9358-4807-88a3-49546d93990a": "val",
+    "b582ee41-a93e-4c0e-a1f9-4b445e224f9a": "train",
+    "cd7c602b-f850-4195-a560-375776f1ed27": "train",
+    "d176633c-522b-48c4-98af-e78d5b1d6748": "test",
+    "dd36398d-a239-4047-8330-c3edaf8a2ac4": "test",
+    "ea922d74-2deb-46bc-a241-a61ca39a0dc9": "train",
+    "f8add1bf-2735-49bd-8703-6966ef37ad1c": "train",
+    "fb56fb64-5b37-4bc8-8389-c333a4885cff": "train"
+  },
+  "best_epoch": 32,
+  "val": {
+    "samples": 286,
+    "walk_samples": 175,
+    "direction_top1": 0.2914,
+    "direction_top1_rule": 0.2114,
+    "direction_per_class": {
+      "N": {
+        "recall": 0.4737,
+        "support": 19
+      },
+      "NE": {
+        "recall": 0.25,
+        "support": 12
+      },
+      "E": {
+        "recall": 0.3556,
+        "support": 45
+      },
+      "SE": {
+        "recall": 0.0,
+        "support": 25
+      },
+      "S": {
+        "recall": 0.0,
+        "support": 9
+      },
+      "SW": {
+        "recall": 0.0769,
+        "support": 13
+      },
+      "W": {
+        "recall": 0.6364,
+        "support": 33
+      },
+      "NW": {
+        "recall": 0.0526,
+        "support": 19
+      }
+    },
+    "direction_per_class_rule": {
+      "N": {
+        "recall": 0.4737,
+        "support": 19
+      },
+      "NE": {
+        "recall": 0.0,
+        "support": 12
+      },
+      "E": {
+        "recall": 0.1556,
+        "support": 45
+      },
+      "SE": {
+        "recall": 0.08,
+        "support": 25
+      },
+      "S": {
+        "recall": 0.1111,
+        "support": 9
+      },
+      "SW": {
+        "recall": 0.0,
+        "support": 13
+      },
+      "W": {
+        "recall": 0.5152,
+        "support": 33
+      },
+      "NW": {
+        "recall": 0.0526,
+        "support": 19
+      }
+    },
+    "failed_step_share": 0.1471,
+    "failed_step_share_rule": 0.1471,
+    "stay_share_label": 0.3881,
+    "hold_accuracy": 0.6993,
+    "tactic_top1": 0.6224,
+    "tactic_top1_rule": 0.2657,
+    "tactic_per_class": {
+      "travel": {
+        "recall": 0.6184,
+        "support": 76
+      },
+      "descend": {
+        "recall": 0.7561,
+        "support": 41
+      },
+      "mine": {
+        "recall": 0.3929,
+        "support": 28
+      },
+      "collect": {
+        "recall": 0.9565,
+        "support": 23
+      },
+      "craft": {
+        "recall": 0.9429,
+        "support": 35
+      },
+      "place": {
+        "recall": 0.2857,
+        "support": 7
+      },
+      "enter_cave": {
+        "recall": 0.641,
+        "support": 39
+      },
+      "exit_route": {
+        "recall": 0.1892,
+        "support": 37
+      }
+    }
+  },
+  "test": {
+    "samples": 190,
+    "walk_samples": 102,
+    "direction_top1": 0.2941,
+    "direction_top1_rule": 0.3039,
+    "direction_per_class": {
+      "N": {
+        "recall": 0.3333,
+        "support": 9
+      },
+      "NE": {
+        "recall": 0.0,
+        "support": 7
+      },
+      "E": {
+        "recall": 0.2973,
+        "support": 37
+      },
+      "SE": {
+        "recall": 0.0,
+        "support": 9
+      },
+      "S": {
+        "recall": 0.4,
+        "support": 15
+      },
+      "SW": {
+        "recall": 0.0,
+        "support": 4
+      },
+      "W": {
+        "recall": 0.6667,
+        "support": 15
+      },
+      "NW": {
+        "recall": 0.0,
+        "support": 6
+      }
+    },
+    "direction_per_class_rule": {
+      "N": {
+        "recall": 0.7778,
+        "support": 9
+      },
+      "NE": {
+        "recall": 0.1429,
+        "support": 7
+      },
+      "E": {
+        "recall": 0.2432,
+        "support": 37
+      },
+      "SE": {
+        "recall": 0.0,
+        "support": 9
+      },
+      "S": {
+        "recall": 0.2667,
+        "support": 15
+      },
+      "SW": {
+        "recall": 0.0,
+        "support": 4
+      },
+      "W": {
+        "recall": 0.6,
+        "support": 15
+      },
+      "NW": {
+        "recall": 0.1667,
+        "support": 6
+      }
+    },
+    "failed_step_share": 0.1667,
+    "failed_step_share_rule": 0.1667,
+    "stay_share_label": 0.4632,
+    "hold_accuracy": 0.7684,
+    "tactic_top1": 0.6684,
+    "tactic_top1_rule": 0.1421,
+    "tactic_per_class": {
+      "travel": {
+        "recall": 0.8519,
+        "support": 27
+      },
+      "descend": {
+        "recall": 0.6897,
+        "support": 29
+      },
+      "mine": {
+        "recall": 0.4062,
+        "support": 32
+      },
+      "collect": {
+        "recall": 1.0,
+        "support": 22
+      },
+      "craft": {
+        "recall": 0.6944,
+        "support": 36
+      },
+      "place": {
+        "recall": 0.4545,
+        "support": 11
+      },
+      "enter_cave": {
+        "recall": 0.7857,
+        "support": 14
+      },
+      "exit_route": {
+        "recall": 0.4211,
+        "support": 19
+      }
+    }
+  },
+  "val_value": {
+    "observed": 262,
+    "success_rate": 0.7786,
+    "brier": 0.1743,
+    "auc": 0.7748
+  },
+  "test_value": {
+    "observed": 190,
+    "success_rate": 0.7579,
+    "brier": 0.1521,
+    "auc": 0.7809
+  },
+  "history": [
+    {
+      "epoch": 1,
+      "train_loss": 3.795,
+      "train_parts": {
+        "preference": 2.0232,
+        "hold": 0.6491,
+        "tactic": 1.882,
+        "value": 0.205,
+        "displacement": 2.6681
+      },
+      "val_direction_top1": 0.2229,
+      "val_direction_top1_rule": 0.2114,
+      "val_hold_accuracy": 0.7098,
+      "val_tactic_top1": 0.3846,
+      "val_tactic_top1_rule": 0.2657,
+      "val_failed_step_share": 0.1765,
+      "seconds": 0.51
+    },
+    {
+      "epoch": 2,
+      "train_loss": 3.4139,
+      "train_parts": {
+        "preference": 1.9717,
+        "hold": 0.5676,
+        "tactic": 1.4506,
+        "value": 0.1737,
+        "displacement": 2.2987
+      },
+      "val_direction_top1": 0.2343,
+      "val_direction_top1_rule": 0.2114,
+      "val_hold_accuracy": 0.5839,
+      "val_tactic_top1": 0.5559,
+      "val_tactic_top1_rule": 0.2657,
+      "val_failed_step_share": 0.2647,
+      "seconds": 0.35
+    },
+    {
+      "epoch": 3,
+      "train_loss": 3.1676,
+      "train_parts": {
+        "preference": 1.9535,
+        "hold": 0.5421,
+        "tactic": 1.0959,
+        "value": 0.1659,
+        "displacement": 2.1027
+      },
+      "val_direction_top1": 0.24,
+      "val_direction_top1_rule": 0.2114,
+      "val_hold_accuracy": 0.542,
+      "val_tactic_top1": 0.6049,
+      "val_tactic_top1_rule": 0.2657,
+      "val_failed_step_share": 0.2647,
+      "seconds": 1.22
+    },
+    {
+      "epoch": 4,
+      "train_loss": 3.0142,
+      "train_parts": {
+        "preference": 1.9321,
+        "hold": 0.535,
+        "tactic": 0.9317,
+        "value": 0.1539,
+        "displacement": 1.8935
+      },
+      "val_direction_top1": 0.2686,
+      "val_direction_top1_rule": 0.2114,
+      "val_hold_accuracy": 0.6364,
+      "val_tactic_top1": 0.6399,
+      "val_tactic_top1_rule": 0.2657,
+      "val_failed_step_share": 0.3824,
+      "seconds": 0.67
+    },
+    {
+      "epoch": 5,
+      "train_loss": 2.9234,
+      "train_parts": {
+        "preference": 1.9112,
+        "hold": 0.521,
+        "tactic": 0.8668,
+        "value": 0.1385,
+        "displacement": 1.7664
+      },
+      "val_direction_top1": 0.2571,
+      "val_direction_top1_rule": 0.2114,
+      "val_hold_accuracy": 0.6643,
+      "val_tactic_top1": 0.6469,
+      "val_tactic_top1_rule": 0.2657,
+      "val_failed_step_share": 0.3235,
+      "seconds": 0.66
+    },
+    {
+      "epoch": 6,
+      "train_loss": 2.8378,
+      "train_parts": {
+        "preference": 1.8832,
+        "hold": 0.5077,
+        "tactic": 0.8077,
+        "value": 0.1306,
+        "displacement": 1.6659
+      },
+      "val_direction_top1": 0.3029,
+      "val_direction_top1_rule": 0.2114,
+      "val_hold_accuracy": 0.6608,
+      "val_tactic_top1": 0.6503,
+      "val_tactic_top1_rule": 0.2657,
+      "val_failed_step_share": 0.3824,
+      "seconds": 1.04
+    },
+    {
+      "epoch": 7,
+      "train_loss": 2.7833,
+      "train_parts": {
+        "preference": 1.8589,
+        "hold": 0.4957,
+        "tactic": 0.7719,
+        "value": 0.1274,
+        "displacement": 1.6299
+      },
+      "val_direction_top1": 0.3257,
+      "val_direction_top1_rule": 0.2114,
+      "val_hold_accuracy": 0.6993,
+      "val_tactic_top1": 0.6573,
+      "val_tactic_top1_rule": 0.2657,
+      "val_failed_step_share": 0.2941,
+      "seconds": 1.32
+    },
+    {
+      "epoch": 8,
+      "train_loss": 2.7243,
+      "train_parts": {
+        "preference": 1.8242,
+        "hold": 0.4848,
+        "tactic": 0.7489,
+        "value": 0.1244,
+        "displacement": 1.5899
+      },
+      "val_direction_top1": 0.32,
+      "val_direction_top1_rule": 0.2114,
+      "val_hold_accuracy": 0.6608,
+      "val_tactic_top1": 0.6503,
+      "val_tactic_top1_rule": 0.2657,
+      "val_failed_step_share": 0.3824,
+      "seconds": 1.18
+    },
+    {
+      "epoch": 9,
+      "train_loss": 2.6812,
+      "train_parts": {
+        "preference": 1.8009,
+        "hold": 0.483,
+        "tactic": 0.7222,
+        "value": 0.1256,
+        "displacement": 1.5572
+      },
+      "val_direction_top1": 0.3314,
+      "val_direction_top1_rule": 0.2114,
+      "val_hold_accuracy": 0.7133,
+      "val_tactic_top1": 0.6329,
+      "val_tactic_top1_rule": 0.2657,
+      "val_failed_step_share": 0.4706,
+      "seconds": 0.84
+    },
+    {
+      "epoch": 10,
+      "train_loss": 2.6238,
+      "train_parts": {
+        "preference": 1.773,
+        "hold": 0.4725,
+        "tactic": 0.6939,
+        "value": 0.1202,
+        "displacement": 1.5104
+      },
+      "val_direction_top1": 0.3314,
+      "val_direction_top1_rule": 0.2114,
+      "val_hold_accuracy": 0.7238,
+      "val_tactic_top1": 0.6503,
+      "val_tactic_top1_rule": 0.2657,
+      "val_failed_step_share": 0.4412,
+      "seconds": 1.48
+    },
+    {
+      "epoch": 11,
+      "train_loss": 2.5896,
+      "train_parts": {
+        "preference": 1.7473,
+        "hold": 0.4661,
+        "tactic": 0.6777,
+        "value": 0.1191,
+        "displacement": 1.5204
+      },
+      "val_direction_top1": 0.3086,
+      "val_direction_top1_rule": 0.2114,
+      "val_hold_accuracy": 0.7203,
+      "val_tactic_top1": 0.6503,
+      "val_tactic_top1_rule": 0.2657,
+      "val_failed_step_share": 0.3824,
+      "seconds": 0.43
+    },
+    {
+      "epoch": 12,
+      "train_loss": 2.5606,
+      "train_parts": {
+        "preference": 1.7319,
+        "hold": 0.4666,
+        "tactic": 0.6725,
+        "value": 0.1154,
+        "displacement": 1.4738
+      },
+      "val_direction_top1": 0.32,
+      "val_direction_top1_rule": 0.2114,
+      "val_hold_accuracy": 0.7203,
+      "val_tactic_top1": 0.6469,
+      "val_tactic_top1_rule": 0.2657,
+      "val_failed_step_share": 0.4118,
+      "seconds": 0.91
+    },
+    {
+      "epoch": 13,
+      "train_loss": 2.5298,
+      "train_parts": {
+        "preference": 1.7075,
+        "hold": 0.4614,
+        "tactic": 0.6571,
+        "value": 0.1131,
+        "displacement": 1.4939
+      },
+      "val_direction_top1": 0.3086,
+      "val_direction_top1_rule": 0.2114,
+      "val_hold_accuracy": 0.7133,
+      "val_tactic_top1": 0.6538,
+      "val_tactic_top1_rule": 0.2657,
+      "val_failed_step_share": 0.4412,
+      "seconds": 0.71
+    },
+    {
+      "epoch": 14,
+      "train_loss": 2.4955,
+      "train_parts": {
+        "preference": 1.6869,
+        "hold": 0.4565,
+        "tactic": 0.6435,
+        "value": 0.1089,
+        "displacement": 1.4772
+      },
+      "val_direction_top1": 0.3086,
+      "val_direction_top1_rule": 0.2114,
+      "val_hold_accuracy": 0.7203,
+      "val_tactic_top1": 0.6608,
+      "val_tactic_top1_rule": 0.2657,
+      "val_failed_step_share": 0.3824,
+      "seconds": 0.34
+    },
+    {
+      "epoch": 15,
+      "train_loss": 2.419,
+      "train_parts": {
+        "preference": 1.641,
+        "hold": 0.4494,
+        "tactic": 0.6148,
+        "value": 0.106,
+        "displacement": 1.4138
+      },
+      "val_direction_top1": 0.2914,
+      "val_direction_top1_rule": 0.2114,
+      "val_hold_accuracy": 0.7308,
+      "val_tactic_top1": 0.6469,
+      "val_tactic_top1_rule": 0.2657,
+      "val_failed_step_share": 0.3824,
+      "seconds": 0.38
+    },
+    {
+      "epoch": 16,
+      "train_loss": 2.3792,
+      "train_parts": {
+        "preference": 1.6118,
+        "hold": 0.4439,
+        "tactic": 0.6106,
+        "value": 0.1039,
+        "displacement": 1.3847
+      },
+      "val_direction_top1": 0.28,
+      "val_direction_top1_rule": 0.2114,
+      "val_hold_accuracy": 0.7133,
+      "val_tactic_top1": 0.6538,
+      "val_tactic_top1_rule": 0.2657,
+      "val_failed_step_share": 0.3235,
+      "seconds": 0.74
+    },
+    {
+      "epoch": 17,
+      "train_loss": 2.366,
+      "train_parts": {
+        "preference": 1.5976,
+        "hold": 0.442,
+        "tactic": 0.6121,
+        "value": 0.1056,
+        "displacement": 1.3845
+      },
+      "val_direction_top1": 0.28,
+      "val_direction_top1_rule": 0.2114,
+      "val_hold_accuracy": 0.7343,
+      "val_tactic_top1": 0.6538,
+      "val_tactic_top1_rule": 0.2657,
+      "val_failed_step_share": 0.2941,
+      "seconds": 0.63
+    },
+    {
+      "epoch": 18,
+      "train_loss": 2.3432,
+      "train_parts": {
+        "preference": 1.5704,
+        "hold": 0.4443,
+        "tactic": 0.609,
+        "value": 0.1018,
+        "displacement": 1.4208
+      },
+      "val_direction_top1": 0.2914,
+      "val_direction_top1_rule": 0.2114,
+      "val_hold_accuracy": 0.7203,
+      "val_tactic_top1": 0.6364,
+      "val_tactic_top1_rule": 0.2657,
+      "val_failed_step_share": 0.3235,
+      "seconds": 1.05
+    },
+    {
+      "epoch": 19,
+      "train_loss": 2.3086,
+      "train_parts": {
+        "preference": 1.5525,
+        "hold": 0.4381,
+        "tactic": 0.6041,
+        "value": 0.1013,
+        "displacement": 1.36
+      },
+      "val_direction_top1": 0.3143,
+      "val_direction_top1_rule": 0.2114,
+      "val_hold_accuracy": 0.7273,
+      "val_tactic_top1": 0.6329,
+      "val_tactic_top1_rule": 0.2657,
+      "val_failed_step_share": 0.3529,
+      "seconds": 0.74
+    },
+    {
+      "epoch": 20,
+      "train_loss": 2.266,
+      "train_parts": {
+        "preference": 1.5223,
+        "hold": 0.4361,
+        "tactic": 0.5947,
+        "value": 0.1001,
+        "displacement": 1.3276
+      },
+      "val_direction_top1": 0.3029,
+      "val_direction_top1_rule": 0.2114,
+      "val_hold_accuracy": 0.7098,
+      "val_tactic_top1": 0.6503,
+      "val_tactic_top1_rule": 0.2657,
+      "val_failed_step_share": 0.3235,
+      "seconds": 0.44
+    },
+    {
+      "epoch": 21,
+      "train_loss": 2.2474,
+      "train_parts": {
+        "preference": 1.4887,
+        "hold": 0.4392,
+        "tactic": 0.6052,
+        "value": 0.1038,
+        "displacement": 1.3623
+      },
+      "val_direction_top1": 0.2971,
+      "val_direction_top1_rule": 0.2114,
+      "val_hold_accuracy": 0.7133,
+      "val_tactic_top1": 0.6014,
+      "val_tactic_top1_rule": 0.2657,
+      "val_failed_step_share": 0.4118,
+      "seconds": 1.0
+    },
+    {
+      "epoch": 22,
+      "train_loss": 2.2083,
+      "train_parts": {
+        "preference": 1.4679,
+        "hold": 0.4384,
+        "tactic": 0.5887,
+        "value": 0.1001,
+        "displacement": 1.3226
+      },
+      "val_direction_top1": 0.2914,
+      "val_direction_top1_rule": 0.2114,
+      "val_hold_accuracy": 0.7273,
+      "val_tactic_top1": 0.6434,
+      "val_tactic_top1_rule": 0.2657,
+      "val_failed_step_share": 0.3235,
+      "seconds": 0.48
+    },
+    {
+      "epoch": 23,
+      "train_loss": 2.1732,
+      "train_parts": {
+        "preference": 1.4366,
+        "hold": 0.4369,
+        "tactic": 0.5819,
+        "value": 0.0989,
+        "displacement": 1.3254
+      },
+      "val_direction_top1": 0.3371,
+      "val_direction_top1_rule": 0.2114,
+      "val_hold_accuracy": 0.7413,
+      "val_tactic_top1": 0.6538,
+      "val_tactic_top1_rule": 0.2657,
+      "val_failed_step_share": 0.3529,
+      "seconds": 0.85
+    },
+    {
+      "epoch": 24,
+      "train_loss": 2.142,
+      "train_parts": {
+        "preference": 1.4148,
+        "hold": 0.4326,
+        "tactic": 0.5594,
+        "value": 0.0996,
+        "displacement": 1.3394
+      },
+      "val_direction_top1": 0.3257,
+      "val_direction_top1_rule": 0.2114,
+      "val_hold_accuracy": 0.7343,
+      "val_tactic_top1": 0.6259,
+      "val_tactic_top1_rule": 0.2657,
+      "val_failed_step_share": 0.3529,
+      "seconds": 0.67
+    },
+    {
+      "epoch": 25,
+      "train_loss": 2.0823,
+      "train_parts": {
+        "preference": 1.3742,
+        "hold": 0.4313,
+        "tactic": 0.5479,
+        "value": 0.0995,
+        "displacement": 1.2747
+      },
+      "val_direction_top1": 0.2743,
+      "val_direction_top1_rule": 0.2114,
+      "val_hold_accuracy": 0.7308,
+      "val_tactic_top1": 0.6224,
+      "val_tactic_top1_rule": 0.2657,
+      "val_failed_step_share": 0.2647,
+      "seconds": 0.38
+    },
+    {
+      "epoch": 26,
+      "train_loss": 2.0458,
+      "train_parts": {
+        "preference": 1.3413,
+        "hold": 0.4266,
+        "tactic": 0.5447,
+        "value": 0.098,
+        "displacement": 1.2759
+      },
+      "val_direction_top1": 0.2629,
+      "val_direction_top1_rule": 0.2114,
+      "val_hold_accuracy": 0.7238,
+      "val_tactic_top1": 0.6154,
+      "val_tactic_top1_rule": 0.2657,
+      "val_failed_step_share": 0.2353,
+      "seconds": 0.29
+    },
+    {
+      "epoch": 27,
+      "train_loss": 2.0401,
+      "train_parts": {
+        "preference": 1.3331,
+        "hold": 0.4327,
+        "tactic": 0.5426,
+        "value": 0.1038,
+        "displacement": 1.2696
+      },
+      "val_direction_top1": 0.28,
+      "val_direction_top1_rule": 0.2114,
+      "val_hold_accuracy": 0.7343,
+      "val_tactic_top1": 0.6259,
+      "val_tactic_top1_rule": 0.2657,
+      "val_failed_step_share": 0.2353,
+      "seconds": 0.26
+    },
+    {
+      "epoch": 28,
+      "train_loss": 1.9528,
+      "train_parts": {
+        "preference": 1.2598,
+        "hold": 0.4295,
+        "tactic": 0.5239,
+        "value": 0.0983,
+        "displacement": 1.2653
+      },
+      "val_direction_top1": 0.3029,
+      "val_direction_top1_rule": 0.2114,
+      "val_hold_accuracy": 0.7343,
+      "val_tactic_top1": 0.6469,
+      "val_tactic_top1_rule": 0.2657,
+      "val_failed_step_share": 0.2941,
+      "seconds": 0.21
+    },
+    {
+      "epoch": 29,
+      "train_loss": 1.9287,
+      "train_parts": {
+        "preference": 1.2415,
+        "hold": 0.4216,
+        "tactic": 0.5302,
+        "value": 0.0961,
+        "displacement": 1.2384
+      },
+      "val_direction_top1": 0.28,
+      "val_direction_top1_rule": 0.2114,
+      "val_hold_accuracy": 0.7238,
+      "val_tactic_top1": 0.6364,
+      "val_tactic_top1_rule": 0.2657,
+      "val_failed_step_share": 0.2647,
+      "seconds": 0.49
+    },
+    {
+      "epoch": 30,
+      "train_loss": 1.8923,
+      "train_parts": {
+        "preference": 1.2016,
+        "hold": 0.4164,
+        "tactic": 0.5283,
+        "value": 0.0951,
+        "displacement": 1.2703
+      },
+      "val_direction_top1": 0.2743,
+      "val_direction_top1_rule": 0.2114,
+      "val_hold_accuracy": 0.7238,
+      "val_tactic_top1": 0.6434,
+      "val_tactic_top1_rule": 0.2657,
+      "val_failed_step_share": 0.2353,
+      "seconds": 0.2
+    },
+    {
+      "epoch": 31,
+      "train_loss": 1.8695,
+      "train_parts": {
+        "preference": 1.1873,
+        "hold": 0.4114,
+        "tactic": 0.5299,
+        "value": 0.0938,
+        "displacement": 1.2346
+      },
+      "val_direction_top1": 0.32,
+      "val_direction_top1_rule": 0.2114,
+      "val_hold_accuracy": 0.7273,
+      "val_tactic_top1": 0.6329,
+      "val_tactic_top1_rule": 0.2657,
+      "val_failed_step_share": 0.2647,
+      "seconds": 0.25
+    },
+    {
+      "epoch": 32,
+      "train_loss": 1.8196,
+      "train_parts": {
+        "preference": 1.1387,
+        "hold": 0.413,
+        "tactic": 0.5245,
+        "value": 0.0895,
+        "displacement": 1.25
+      },
+      "val_direction_top1": 0.2914,
+      "val_direction_top1_rule": 0.2114,
+      "val_hold_accuracy": 0.6993,
+      "val_tactic_top1": 0.6224,
+      "val_tactic_top1_rule": 0.2657,
+      "val_failed_step_share": 0.1471,
+      "seconds": 1.04
+    },
+    {
+      "epoch": 33,
+      "train_loss": 1.7593,
+      "train_parts": {
+        "preference": 1.0848,
+        "hold": 0.4107,
+        "tactic": 0.5129,
+        "value": 0.0868,
+        "displacement": 1.2576
+      },
+      "val_direction_top1": 0.3086,
+      "val_direction_top1_rule": 0.2114,
+      "val_hold_accuracy": 0.7308,
+      "val_tactic_top1": 0.6399,
+      "val_tactic_top1_rule": 0.2657,
+      "val_failed_step_share": 0.2647,
+      "seconds": 0.74
+    },
+    {
+      "epoch": 34,
+      "train_loss": 1.6912,
+      "train_parts": {
+        "preference": 1.0305,
+        "hold": 0.4081,
+        "tactic": 0.5029,
+        "value": 0.0861,
+        "displacement": 1.2191
+      },
+      "val_direction_top1": 0.28,
+      "val_direction_top1_rule": 0.2114,
+      "val_hold_accuracy": 0.7203,
+      "val_tactic_top1": 0.6364,
+      "val_tactic_top1_rule": 0.2657,
+      "val_failed_step_share": 0.2647,
+      "seconds": 0.74
+    },
+    {
+      "epoch": 35,
+      "train_loss": 1.6604,
+      "train_parts": {
+        "preference": 0.995,
+        "hold": 0.4077,
+        "tactic": 0.4999,
+        "value": 0.0867,
+        "displacement": 1.249
+      },
+      "val_direction_top1": 0.2971,
+      "val_direction_top1_rule": 0.2114,
+      "val_hold_accuracy": 0.6783,
+      "val_tactic_top1": 0.6154,
+      "val_tactic_top1_rule": 0.2657,
+      "val_failed_step_share": 0.2941,
+      "seconds": 0.69
+    },
+    {
+      "epoch": 36,
+      "train_loss": 1.7239,
+      "train_parts": {
+        "preference": 1.0546,
+        "hold": 0.4107,
+        "tactic": 0.5099,
+        "value": 0.0897,
+        "displacement": 1.232
+      },
+      "val_direction_top1": 0.2629,
+      "val_direction_top1_rule": 0.2114,
+      "val_hold_accuracy": 0.7308,
+      "val_tactic_top1": 0.6573,
+      "val_tactic_top1_rule": 0.2657,
+      "val_failed_step_share": 0.2353,
+      "seconds": 1.14
+    },
+    {
+      "epoch": 37,
+      "train_loss": 1.7355,
+      "train_parts": {
+        "preference": 1.0589,
+        "hold": 0.4111,
+        "tactic": 0.5255,
+        "value": 0.0881,
+        "displacement": 1.2326
+      },
+      "val_direction_top1": 0.2914,
+      "val_direction_top1_rule": 0.2114,
+      "val_hold_accuracy": 0.7203,
+      "val_tactic_top1": 0.6049,
+      "val_tactic_top1_rule": 0.2657,
+      "val_failed_step_share": 0.2353,
+      "seconds": 0.64
+    },
+    {
+      "epoch": 38,
+      "train_loss": 1.6688,
+      "train_parts": {
+        "preference": 1.0009,
+        "hold": 0.4085,
+        "tactic": 0.5117,
+        "value": 0.084,
+        "displacement": 1.2374
+      },
+      "val_direction_top1": 0.2743,
+      "val_direction_top1_rule": 0.2114,
+      "val_hold_accuracy": 0.7133,
+      "val_tactic_top1": 0.6014,
+      "val_tactic_top1_rule": 0.2657,
+      "val_failed_step_share": 0.2353,
+      "seconds": 0.89
+    },
+    {
+      "epoch": 39,
+      "train_loss": 1.6499,
+      "train_parts": {
+        "preference": 0.9859,
+        "hold": 0.4096,
+        "tactic": 0.5015,
+        "value": 0.0853,
+        "displacement": 1.2388
+      },
+      "val_direction_top1": 0.2686,
+      "val_direction_top1_rule": 0.2114,
+      "val_hold_accuracy": 0.6573,
+      "val_tactic_top1": 0.5699,
+      "val_tactic_top1_rule": 0.2657,
+      "val_failed_step_share": 0.1765,
+      "seconds": 0.57
+    },
+    {
+      "epoch": 40,
+      "train_loss": 1.5987,
+      "train_parts": {
+        "preference": 0.9423,
+        "hold": 0.4112,
+        "tactic": 0.4894,
+        "value": 0.084,
+        "displacement": 1.2313
+      },
+      "val_direction_top1": 0.2857,
+      "val_direction_top1_rule": 0.2114,
+      "val_hold_accuracy": 0.7168,
+      "val_tactic_top1": 0.6049,
+      "val_tactic_top1_rule": 0.2657,
+      "val_failed_step_share": 0.1765,
+      "seconds": 0.35
+    },
+    {
+      "epoch": 41,
+      "train_loss": 1.533,
+      "train_parts": {
+        "preference": 0.8892,
+        "hold": 0.4071,
+        "tactic": 0.4721,
+        "value": 0.0837,
+        "displacement": 1.2192
+      },
+      "val_direction_top1": 0.2286,
+      "val_direction_top1_rule": 0.2114,
+      "val_hold_accuracy": 0.6434,
+      "val_tactic_top1": 0.6084,
+      "val_tactic_top1_rule": 0.2657,
+      "val_failed_step_share": 0.0882,
+      "seconds": 0.77
+    },
+    {
+      "epoch": 42,
+      "train_loss": 1.56,
+      "train_parts": {
+        "preference": 0.9239,
+        "hold": 0.4047,
+        "tactic": 0.4711,
+        "value": 0.0844,
+        "displacement": 1.1843
+      },
+      "val_direction_top1": 0.3029,
+      "val_direction_top1_rule": 0.2114,
+      "val_hold_accuracy": 0.6993,
+      "val_tactic_top1": 0.6364,
+      "val_tactic_top1_rule": 0.2657,
+      "val_failed_step_share": 0.2353,
+      "seconds": 0.58
+    },
+    {
+      "epoch": 43,
+      "train_loss": 1.5533,
+      "train_parts": {
+        "preference": 0.9207,
+        "hold": 0.4026,
+        "tactic": 0.4614,
+        "value": 0.0848,
+        "displacement": 1.1934
+      },
+      "val_direction_top1": 0.3029,
+      "val_direction_top1_rule": 0.2114,
+      "val_hold_accuracy": 0.7273,
+      "val_tactic_top1": 0.6399,
+      "val_tactic_top1_rule": 0.2657,
+      "val_failed_step_share": 0.2941,
+      "seconds": 0.84
+    },
+    {
+      "epoch": 44,
+      "train_loss": 1.4507,
+      "train_parts": {
+        "preference": 0.8315,
+        "hold": 0.3977,
+        "tactic": 0.4422,
+        "value": 0.0833,
+        "displacement": 1.1858
+      },
+      "val_direction_top1": 0.3029,
+      "val_direction_top1_rule": 0.2114,
+      "val_hold_accuracy": 0.6538,
+      "val_tactic_top1": 0.6154,
+      "val_tactic_top1_rule": 0.2657,
+      "val_failed_step_share": 0.2353,
+      "seconds": 0.4
+    },
+    {
+      "epoch": 45,
+      "train_loss": 1.3938,
+      "train_parts": {
+        "preference": 0.7759,
+        "hold": 0.3992,
+        "tactic": 0.448,
+        "value": 0.0822,
+        "displacement": 1.1654
+      },
+      "val_direction_top1": 0.3143,
+      "val_direction_top1_rule": 0.2114,
+      "val_hold_accuracy": 0.6853,
+      "val_tactic_top1": 0.6294,
+      "val_tactic_top1_rule": 0.2657,
+      "val_failed_step_share": 0.2353,
+      "seconds": 0.87
+    },
+    {
+      "epoch": 46,
+      "train_loss": 1.403,
+      "train_parts": {
+        "preference": 0.7893,
+        "hold": 0.3973,
+        "tactic": 0.4369,
+        "value": 0.0784,
+        "displacement": 1.1843
+      },
+      "val_direction_top1": 0.3371,
+      "val_direction_top1_rule": 0.2114,
+      "val_hold_accuracy": 0.6923,
+      "val_tactic_top1": 0.6469,
+      "val_tactic_top1_rule": 0.2657,
+      "val_failed_step_share": 0.3235,
+      "seconds": 0.56
+    },
+    {
+      "epoch": 47,
+      "train_loss": 1.3223,
+      "train_parts": {
+        "preference": 0.7216,
+        "hold": 0.3908,
+        "tactic": 0.4246,
+        "value": 0.0818,
+        "displacement": 1.1513
+      },
+      "val_direction_top1": 0.32,
+      "val_direction_top1_rule": 0.2114,
+      "val_hold_accuracy": 0.7098,
+      "val_tactic_top1": 0.6469,
+      "val_tactic_top1_rule": 0.2657,
+      "val_failed_step_share": 0.3529,
+      "seconds": 1.32
+    },
+    {
+      "epoch": 48,
+      "train_loss": 1.29,
+      "train_parts": {
+        "preference": 0.6944,
+        "hold": 0.3864,
+        "tactic": 0.4172,
+        "value": 0.0823,
+        "displacement": 1.1498
+      },
+      "val_direction_top1": 0.3143,
+      "val_direction_top1_rule": 0.2114,
+      "val_hold_accuracy": 0.6713,
+      "val_tactic_top1": 0.6294,
+      "val_tactic_top1_rule": 0.2657,
+      "val_failed_step_share": 0.2647,
+      "seconds": 0.52
+    },
+    {
+      "epoch": 49,
+      "train_loss": 1.277,
+      "train_parts": {
+        "preference": 0.6855,
+        "hold": 0.3893,
+        "tactic": 0.4181,
+        "value": 0.082,
+        "displacement": 1.1237
+      },
+      "val_direction_top1": 0.3257,
+      "val_direction_top1_rule": 0.2114,
+      "val_hold_accuracy": 0.6818,
+      "val_tactic_top1": 0.6294,
+      "val_tactic_top1_rule": 0.2657,
+      "val_failed_step_share": 0.2941,
+      "seconds": 0.25
+    },
+    {
+      "epoch": 50,
+      "train_loss": 1.2029,
+      "train_parts": {
+        "preference": 0.615,
+        "hold": 0.3842,
+        "tactic": 0.4118,
+        "value": 0.0843,
+        "displacement": 1.1228
+      },
+      "val_direction_top1": 0.3029,
+      "val_direction_top1_rule": 0.2114,
+      "val_hold_accuracy": 0.7028,
+      "val_tactic_top1": 0.6259,
+      "val_tactic_top1_rule": 0.2657,
+      "val_failed_step_share": 0.3235,
+      "seconds": 0.36
+    },
+    {
+      "epoch": 51,
+      "train_loss": 1.1658,
+      "train_parts": {
+        "preference": 0.58,
+        "hold": 0.3844,
+        "tactic": 0.4093,
+        "value": 0.0849,
+        "displacement": 1.117
+      },
+      "val_direction_top1": 0.3029,
+      "val_direction_top1_rule": 0.2114,
+      "val_hold_accuracy": 0.7238,
+      "val_tactic_top1": 0.6294,
+      "val_tactic_top1_rule": 0.2657,
+      "val_failed_step_share": 0.2647,
+      "seconds": 0.41
+    },
+    {
+      "epoch": 52,
+      "train_loss": 1.1454,
+      "train_parts": {
+        "preference": 0.5637,
+        "hold": 0.3811,
+        "tactic": 0.3988,
+        "value": 0.0811,
+        "displacement": 1.1371
+      },
+      "val_direction_top1": 0.28,
+      "val_direction_top1_rule": 0.2114,
+      "val_hold_accuracy": 0.6958,
+      "val_tactic_top1": 0.5874,
+      "val_tactic_top1_rule": 0.2657,
+      "val_failed_step_share": 0.2353,
+      "seconds": 0.35
+    },
+    {
+      "epoch": 53,
+      "train_loss": 1.1098,
+      "train_parts": {
+        "preference": 0.5355,
+        "hold": 0.3798,
+        "tactic": 0.3958,
+        "value": 0.0794,
+        "displacement": 1.1135
+      },
+      "val_direction_top1": 0.3371,
+      "val_direction_top1_rule": 0.2114,
+      "val_hold_accuracy": 0.7098,
+      "val_tactic_top1": 0.6189,
+      "val_tactic_top1_rule": 0.2657,
+      "val_failed_step_share": 0.2941,
+      "seconds": 0.67
+    },
+    {
+      "epoch": 54,
+      "train_loss": 1.1486,
+      "train_parts": {
+        "preference": 0.5839,
+        "hold": 0.3744,
+        "tactic": 0.3855,
+        "value": 0.0777,
+        "displacement": 1.1036
+      },
+      "val_direction_top1": 0.2857,
+      "val_direction_top1_rule": 0.2114,
+      "val_hold_accuracy": 0.6993,
+      "val_tactic_top1": 0.6189,
+      "val_tactic_top1_rule": 0.2657,
+      "val_failed_step_share": 0.2353,
+      "seconds": 1.31
+    },
+    {
+      "epoch": 55,
+      "train_loss": 1.1537,
+      "train_parts": {
+        "preference": 0.5784,
+        "hold": 0.379,
+        "tactic": 0.3876,
+        "value": 0.0805,
+        "displacement": 1.1373
+      },
+      "val_direction_top1": 0.2914,
+      "val_direction_top1_rule": 0.2114,
+      "val_hold_accuracy": 0.6748,
+      "val_tactic_top1": 0.6119,
+      "val_tactic_top1_rule": 0.2657,
+      "val_failed_step_share": 0.3235,
+      "seconds": 0.85
+    },
+    {
+      "epoch": 56,
+      "train_loss": 1.1083,
+      "train_parts": {
+        "preference": 0.5355,
+        "hold": 0.3801,
+        "tactic": 0.3943,
+        "value": 0.0769,
+        "displacement": 1.1155
+      },
+      "val_direction_top1": 0.32,
+      "val_direction_top1_rule": 0.2114,
+      "val_hold_accuracy": 0.7133,
+      "val_tactic_top1": 0.6049,
+      "val_tactic_top1_rule": 0.2657,
+      "val_failed_step_share": 0.2941,
+      "seconds": 0.96
+    },
+    {
+      "epoch": 57,
+      "train_loss": 1.0931,
+      "train_parts": {
+        "preference": 0.5297,
+        "hold": 0.3741,
+        "tactic": 0.3786,
+        "value": 0.0743,
+        "displacement": 1.1238
+      },
+      "val_direction_top1": 0.3029,
+      "val_direction_top1_rule": 0.2114,
+      "val_hold_accuracy": 0.7308,
+      "val_tactic_top1": 0.6364,
+      "val_tactic_top1_rule": 0.2657,
+      "val_failed_step_share": 0.2941,
+      "seconds": 1.03
+    },
+    {
+      "epoch": 58,
+      "train_loss": 1.1183,
+      "train_parts": {
+        "preference": 0.5587,
+        "hold": 0.3768,
+        "tactic": 0.3769,
+        "value": 0.0784,
+        "displacement": 1.0947
+      },
+      "val_direction_top1": 0.3143,
+      "val_direction_top1_rule": 0.2114,
+      "val_hold_accuracy": 0.6993,
+      "val_tactic_top1": 0.6189,
+      "val_tactic_top1_rule": 0.2657,
+      "val_failed_step_share": 0.3235,
+      "seconds": 0.65
+    },
+    {
+      "epoch": 59,
+      "train_loss": 1.0642,
+      "train_parts": {
+        "preference": 0.5006,
+        "hold": 0.3734,
+        "tactic": 0.3758,
+        "value": 0.0786,
+        "displacement": 1.1218
+      },
+      "val_direction_top1": 0.2914,
+      "val_direction_top1_rule": 0.2114,
+      "val_hold_accuracy": 0.6923,
+      "val_tactic_top1": 0.6294,
+      "val_tactic_top1_rule": 0.2657,
+      "val_failed_step_share": 0.2647,
+      "seconds": 0.19
+    },
+    {
+      "epoch": 60,
+      "train_loss": 1.0479,
+      "train_parts": {
+        "preference": 0.4937,
+        "hold": 0.3714,
+        "tactic": 0.3795,
+        "value": 0.0771,
+        "displacement": 1.0725
+      },
+      "val_direction_top1": 0.2743,
+      "val_direction_top1_rule": 0.2114,
+      "val_hold_accuracy": 0.7098,
+      "val_tactic_top1": 0.6014,
+      "val_tactic_top1_rule": 0.2657,
+      "val_failed_step_share": 0.2059,
+      "seconds": 0.19
+    }
+  ],
+  "tag": "seed1"
+}

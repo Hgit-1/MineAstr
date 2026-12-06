@@ -59,7 +59,7 @@ class CompanionCoordinatorTests(unittest.IsolatedAsyncioTestCase):
                 return {"ok": True, "data": {"position": {"x": 1, "y": 64, "z": 2}}}
 
             async def submit_agent_task(inner, server_id, task_type, args, *_rest):
-                self.tasks.append((server_id, task_type, args))
+                self.tasks.append((server_id, task_type, args, *_rest))
                 return {"ok": True, "data": {"completed": True, "task": {"state": "completed"}}}
 
         self.adapter = Adapter()
@@ -148,8 +148,77 @@ class CompanionCoordinatorTests(unittest.IsolatedAsyncioTestCase):
 
         self.assertEqual([("server-a", "follow_player", {
             "player_name": "Alex", "seconds": 9, "distance": 3,
-        })], self.tasks)
+        }, "", False, {"requester_name": "Alex", "requester_platform": "minecraft_companion"},
+            False)], self.tasks)
         self.assertEqual("跟上 Alex", self.coordinator.sessions["server-a"]["last_action_summary"])
+
+    async def test_an_irreversible_action_is_authorised_before_it_is_queued(self):
+        """The merged order: authorise, then yield to a reserved server.
+
+        The two branches that used to share one `return` are both required here:
+        a `dig_block` must be charged to the hourly budget and submitted with
+        `confirmed_irreversible=True`; a server owned by the survival run must
+        still receive nothing.
+        """
+        await self.coordinator.manage(
+            self.adapter, "server-a", "start", focus_player="Alex", goal="挖点石头"
+        )
+
+        async def plan(**kwargs):
+            self.queries.append(kwargs)
+            return ('{"action":"dig_block","args":{"x":2,"y":64,"z":2},'
+                    '"summary":"挖一块石头"}')
+
+        async def idle_status(_server_id):
+            return {"ok": True, "data": {"agent": {
+                "human_player_count": 1, "human_players": ["Alex"], "active_task": None,
+            }}}
+
+        self.coordinator.context.llm_generate = plan
+        self.adapter.query_agent_status = idle_status
+        self.coordinator.config["agent_companion_world_changes_per_hour"] = 5
+        # This worktree's companion only *proposes* reversible actions, so the
+        # ordering has to be exercised with a world-change action. Patching the
+        # validator isolates the merge order from that (separate) policy: the
+        # point under test is "authorise, then yield to the survival run".
+        self.coordinator._validated_action = lambda proposal, session: ("dig_block", {"x": 2, "y": 64, "z": 2})
+        await self.coordinator._action_turn(
+            self.adapter, "server-a", self.coordinator.sessions["server-a"]
+        )
+        session = self.coordinator.sessions["server-a"]
+        self.assertEqual(1, session["world_changes"])
+        self.assertEqual(["dig_block"], [task[1] for task in self.tasks])
+        # submit_agent_task(server, type, args, task_id, approved, requester, confirmed)
+        self.assertIs(True, self.tasks[0][6], "不可逆动作必须带确认位")
+
+        # A reserved server is skipped even though the action was authorised:
+        # the budget charge stands, but nothing reaches the queue.
+        self.tasks.clear()
+        session["recent_action_at"] = {}
+        self.coordinator.action_reserved = lambda _server_id: True
+        await self.coordinator._action_turn(self.adapter, "server-a", session)
+        self.assertEqual([], self.tasks)
+
+    def test_authorisation_refuses_a_repeat_inside_the_interval(self):
+        session = {"budget_window_started": self.clock_value, "recent_action_at": {}}
+        self.assertIs(True, self.coordinator._authorize_action(session, "craft"))
+        self.clock_value += 5
+        self.assertIsNone(self.coordinator._authorize_action(session, "craft"))
+        self.clock_value += 20
+        self.assertIs(True, self.coordinator._authorize_action(session, "craft"))
+
+    def test_authorisation_refuses_when_the_hourly_allowance_is_spent(self):
+        self.coordinator.config["agent_companion_resource_actions_per_hour"] = 1
+        session = {"budget_window_started": self.clock_value, "recent_action_at": {}}
+        self.assertIs(True, self.coordinator._authorize_action(session, "craft"))
+        self.clock_value += 20
+        self.assertIsNone(self.coordinator._authorize_action(session, "furnace_process"))
+        self.clock_value += 3700
+        self.assertIs(True, self.coordinator._authorize_action(session, "furnace_process"))
+
+    def test_a_reversible_action_is_not_flagged_as_irreversible(self):
+        session = {"budget_window_started": self.clock_value, "recent_action_at": {}}
+        self.assertIs(False, self.coordinator._authorize_action(session, "goto"))
 
     def test_planner_rejects_irreversible_or_unstructured_actions(self):
         self.assertEqual(("", {}), self.coordinator._validated_action(

@@ -1,0 +1,355 @@
+{
+  "dataset": "/home/mdfz31/桌面/MineAstr/.worktrees/auto-survival-plugin/ml/dataset/dataset.json",
+  "features": {
+    "state_dim": 50,
+    "tactics": [
+      "travel",
+      "descend",
+      "mine",
+      "collect",
+      "craft",
+      "place",
+      "enter_cave",
+      "exit_route"
+    ],
+    "width": 58
+  },
+  "labels": {
+    "definition": "success_observed==1 and success==0",
+    "total": 1470,
+    "positives": 375,
+    "top_reasons": [
+      [
+        "附近没有安全可达且能进入的可见矿洞",
+        115
+      ],
+      [
+        "未找到可见的安全探索路径",
+        79
+      ],
+      [
+        "没有找到能安全走到且够得着目标的站位",
+        50
+      ],
+      [
+        "未拾取到 cobblestone：服务端未确认拾取",
+        46
+      ],
+      [
+        "服务端策略禁止破坏该方块",
+        23
+      ],
+      [
+        "没有可见且可以安全放置的工作站位置",
+        22
+      ],
+      [
+        "附近没有可安全下挖且可回程的台阶",
+        11
+      ],
+      [
+        "来路已改变，拒绝强行返回",
+        7
+      ]
+    ]
+  },
+  "worlds": {
+    "train": 16,
+    "val": 5,
+    "test": 4
+  },
+  "splits": {
+    "train": {
+      "model": {
+        "samples": 1018,
+        "positive_rate": 0.2662,
+        "auc": 0.9068,
+        "accuracy": 0.7407,
+        "precision": 1.0,
+        "recall": 0.0258,
+        "brier": 0.1491
+      },
+      "baseline_op_rate": {
+        "samples": 1018,
+        "accuracy": 0.776,
+        "precision": 0.8772,
+        "recall": 0.1845
+      },
+      "baseline_cave_only": {
+        "samples": 1018,
+        "accuracy": 0.776,
+        "precision": 0.8772,
+        "recall": 0.1845
+      },
+      "within_op": {
+        "cave_enter": {
+          "n": 57,
+          "positives": 50,
+          "positive_rate": 0.877,
+          "within_op_auc": 0.7914
+        },
+        "cave_inspect": {
+          "n": 20,
+          "positives": 0,
+          "positive_rate": 0.0,
+          "within_op_auc": null
+        },
+        "collect_items": {
+          "n": 99,
+          "positives": 35,
+          "positive_rate": 0.354,
+          "within_op_auc": 0.7893
+        },
+        "craft": {
+          "n": 142,
+          "positives": 17,
+          "positive_rate": 0.12,
+          "within_op_auc": 0.7191
+        },
+        "dig_block": {
+          "n": 162,
+          "positives": 71,
+          "positive_rate": 0.438,
+          "within_op_auc": 0.8443
+        },
+        "mine_descent": {
+          "n": 32,
+          "positives": 0,
+          "positive_rate": 0.0,
+          "within_op_auc": null
+        },
+        "place_block": {
+          "n": 42,
+          "positives": 17,
+          "positive_rate": 0.405,
+          "within_op_auc": 0.7929
+        },
+        "soil_staircase": {
+          "n": 114,
+          "positives": 5,
+          "positive_rate": 0.044,
+          "within_op_auc": 0.3064
+        },
+        "stair_exit": {
+          "n": 129,
+          "positives": 11,
+          "positive_rate": 0.085,
+          "within_op_auc": 0.8197
+        },
+        "survey_terrain": {
+          "n": 214,
+          "positives": 65,
+          "positive_rate": 0.304,
+          "within_op_auc": 0.9773
+        }
+      }
+    },
+    "val": {
+      "model": {
+        "samples": 262,
+        "positive_rate": 0.2214,
+        "auc": 0.8977,
+        "accuracy": 0.8092,
+        "precision": 1.0,
+        "recall": 0.1379,
+        "brier": 0.1251
+      },
+      "baseline_op_rate": {
+        "samples": 262,
+        "accuracy": 0.9084,
+        "precision": 0.9722,
+        "recall": 0.6034
+      },
+      "baseline_cave_only": {
+        "samples": 262,
+        "accuracy": 0.9084,
+        "precision": 0.9722,
+        "recall": 0.6034
+      },
+      "within_op": {
+        "cave_enter": {
+          "n": 36,
+          "positives": 35,
+          "positive_rate": 0.972,
+          "within_op_auc": 0.2857
+        },
+        "collect_items": {
+          "n": 23,
+          "positives": 5,
+          "positive_rate": 0.217,
+          "within_op_auc": 0.5333
+        },
+        "craft": {
+          "n": 35,
+          "positives": 3,
+          "positive_rate": 0.086,
+          "within_op_auc": 0.875
+        },
+        "dig_block": {
+          "n": 28,
+          "positives": 5,
+          "positive_rate": 0.179,
+          "within_op_auc": 0.7478
+        },
+        "mine_descent": {
+          "n": 26,
+          "positives": 2,
+          "positive_rate": 0.077,
+          "within_op_auc": 0.8958
+        },
+        "soil_staircase": {
+          "n": 13,
+          "positives": 1,
+          "positive_rate": 0.077,
+          "within_op_auc": 0.6667
+        },
+        "stair_exit": {
+          "n": 27,
+          "positives": 2,
+          "positive_rate": 0.074,
+          "within_op_auc": 0.76
+        },
+        "survey_terrain": {
+          "n": 65,
+          "positives": 4,
+          "positive_rate": 0.062,
+          "within_op_auc": 0.873
+        }
+      }
+    },
+    "test": {
+      "model": {
+        "samples": 190,
+        "positive_rate": 0.2421,
+        "auc": 0.8105,
+        "accuracy": 0.7684,
+        "precision": 1.0,
+        "recall": 0.0435,
+        "brier": 0.1519
+      },
+      "baseline_op_rate": {
+        "samples": 190,
+        "accuracy": 0.8316,
+        "precision": 1.0,
+        "recall": 0.3043
+      },
+      "baseline_cave_only": {
+        "samples": 190,
+        "accuracy": 0.8316,
+        "precision": 1.0,
+        "recall": 0.3043
+      },
+      "within_op": {
+        "cave_enter": {
+          "n": 14,
+          "positives": 14,
+          "positive_rate": 1.0,
+          "within_op_auc": null
+        },
+        "collect_items": {
+          "n": 22,
+          "positives": 2,
+          "positive_rate": 0.091,
+          "within_op_auc": 0.65
+        },
+        "craft": {
+          "n": 36,
+          "positives": 6,
+          "positive_rate": 0.167,
+          "within_op_auc": 0.8222
+        },
+        "dig_block": {
+          "n": 32,
+          "positives": 7,
+          "positive_rate": 0.219,
+          "within_op_auc": 0.9314
+        },
+        "mine_descent": {
+          "n": 14,
+          "positives": 0,
+          "positive_rate": 0.0,
+          "within_op_auc": null
+        },
+        "place_block": {
+          "n": 11,
+          "positives": 3,
+          "positive_rate": 0.273,
+          "within_op_auc": 0.875
+        },
+        "soil_staircase": {
+          "n": 15,
+          "positives": 3,
+          "positive_rate": 0.2,
+          "within_op_auc": 0.7222
+        },
+        "stair_exit": {
+          "n": 19,
+          "positives": 1,
+          "positive_rate": 0.053,
+          "within_op_auc": 0.7778
+        },
+        "survey_terrain": {
+          "n": 27,
+          "positives": 10,
+          "positive_rate": 0.37,
+          "within_op_auc": 0.9118
+        }
+      }
+    }
+  },
+  "top_weights": [
+    {
+      "feature": "tactic_enter_cave",
+      "weight": 0.7938
+    },
+    {
+      "feature": "recent_blocked_ratio",
+      "weight": 0.6609
+    },
+    {
+      "feature": "tactic_descend",
+      "weight": -0.4938
+    },
+    {
+      "feature": "act_last_soil_staircase",
+      "weight": -0.3246
+    },
+    {
+      "feature": "act_count_survey_terrain",
+      "weight": 0.3228
+    },
+    {
+      "feature": "obs_cobble",
+      "weight": 0.3208
+    },
+    {
+      "feature": "act_last_place_block",
+      "weight": 0.3184
+    },
+    {
+      "feature": "tactic_mine",
+      "weight": 0.3111
+    },
+    {
+      "feature": "y_rel",
+      "weight": 0.2966
+    },
+    {
+      "feature": "act_count_dig_block",
+      "weight": 0.2951
+    },
+    {
+      "feature": "obs_log",
+      "weight": -0.2511
+    },
+    {
+      "feature": "act_last_stair_exit",
+      "weight": -0.2376
+    }
+  ],
+  "intercept": -1.3767,
+  "verdict": {
+    "beats_op_rate_val": false,
+    "beats_op_rate_test": false
+  }
+}

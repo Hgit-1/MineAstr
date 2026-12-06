@@ -98,7 +98,14 @@ class MineAstrPlugin(Star):
         self._knowledge = KnowledgeCoordinator(context)
         from .companion import CompanionCoordinator
 
-        self._companion = CompanionCoordinator(context, self._minecraft_adapter, self._config)
+        from .task_runner import SurvivalRunner
+
+        self._survival = SurvivalRunner(self._minecraft_adapter, self._generate_survival_plan)
+        self._companion = CompanionCoordinator(context, self._minecraft_adapter, self._config,
+                                               action_reserved=self._survival.owns)
+        self._survival_web_active = False
+        self._register_survival_web()
+        self._register_link_web()
         from .worldmind import WorldMindCoordinator
 
         self._worldmind = WorldMindCoordinator(context, self._config)
@@ -150,6 +157,120 @@ class MineAstrPlugin(Star):
             except Exception as exc:
                 logger.warning("MineAstr 初始化时恢复 WorldMind 同步失败：%s", exc)
         self._companion.start()
+        self._survival.start()
+        self._survival_web_active = True
+
+    def _register_survival_web(self) -> None:
+        # AstrBot 4.29+ discovers views/task-graph/index.html and proxies bridge
+        # calls to routes whose first segment is the registered plugin name.
+        register_api = getattr(self.context, "register_web_api", None)
+        if not callable(register_api):
+            return
+        try:
+            from astrbot.api import web  # noqa: F401
+        except ImportError:
+            logger.info("MineAstr 生存任务管理页需要支持插件视图的 AstrBot 版本。")
+            return
+        prefix = "/astrbot_plugin_mineastr/survival"
+        register_api(prefix, self._survival_panel, ["GET"], "MineAstr 生存任务图")
+        register_api(prefix + "/control", self._survival_control, ["POST"], "MineAstr 生存任务控制")
+
+    async def _survival_panel(self):
+        from astrbot.api.web import error_response, json_response, request
+
+        operator = request.username
+        if not operator:
+            return error_response("需要 AstrBot 后台登录", status_code=401)
+        if not self._survival_web_active:
+            return error_response("MineAstr 生存任务图尚未启用", status_code=503)
+        try:
+            return json_response(await self._survival.panel(operator), headers={"Cache-Control": "no-store"})
+        except RuntimeError:
+            return error_response("生存任务或存档暂不可用，请刷新后重试", status_code=503)
+
+    def _register_link_web(self) -> None:
+        """配对页。AstrBot 视图外也可用 `python -m views.link.link_page` 单独起服务。"""
+        register_api = getattr(self.context, "register_web_api", None)
+        if not callable(register_api):
+            return
+        try:
+            from astrbot.api import web  # noqa: F401
+        except ImportError:
+            return
+        self._link_service = None
+        prefix = "/astrbot_plugin_mineastr/link"
+        register_api(prefix, self._link_page_state, ["GET"], "MineAstr 配对页状态")
+        register_api(prefix + "/api/state", self._link_page_state, ["GET"], "MineAstr 配对页状态")
+        register_api(prefix + "/api/generate", self._link_page_generate, ["POST"], "MineAstr 配对码生成")
+        register_api(prefix + "/api/import", self._link_page_import, ["POST"], "MineAstr 配对码导入")
+
+    def _link_service_or_none(self):
+        if getattr(self, "_link_service", None) is not None:
+            return self._link_service
+        try:
+            from .views.link import link_page
+        except ImportError:
+            try:
+                from views.link import link_page
+            except ImportError:
+                return None
+        self._link_service = link_page.LinkPageService(link_page.codec.endpoint_store_path(Path.cwd()))
+        return self._link_service
+
+    async def _link_page_state(self):
+        from astrbot.api.web import error_response, json_response
+
+        service = self._link_service_or_none()
+        if service is None:
+            return error_response("配对页模块不可用", status_code=503)
+        return json_response(service.state(), headers={"Cache-Control": "no-store"})
+
+    async def _link_page_generate(self):
+        from astrbot.api.web import error_response, json_response, request
+
+        service = self._link_service_or_none()
+        if service is None:
+            return error_response("配对页模块不可用", status_code=503)
+        payload = await request.json()
+        if not isinstance(payload, dict):
+            return error_response("请求必须为 JSON 对象", status_code=400)
+        status, data = service.generate(payload)
+        return json_response(data, status_code=status)
+
+    async def _link_page_import(self):
+        from astrbot.api.web import error_response, json_response, request
+
+        service = self._link_service_or_none()
+        if service is None:
+            return error_response("配对页模块不可用", status_code=503)
+        payload = await request.json()
+        if not isinstance(payload, dict):
+            return error_response("请求必须为 JSON 对象", status_code=400)
+        status, data = service.import_code(payload)
+        return json_response(data, status_code=status)
+
+    async def _survival_control(self):
+        from astrbot.api.web import error_response, json_response, request
+
+        operator = request.username
+        if not operator:
+            return error_response("需要 AstrBot 后台登录", status_code=401)
+        if not self._survival_web_active:
+            return error_response("MineAstr 生存任务图尚未启用", status_code=503)
+        payload = await request.json()
+        if not isinstance(payload, dict):
+            return error_response("控制请求必须为 JSON 对象", status_code=400)
+        try:
+            return json_response(await self._survival.control(payload, operator))
+        except ValueError as exc:
+            return error_response(str(exc), status_code=409)
+        except RuntimeError:
+            return error_response("生存任务或存档暂不可用，请刷新后重试", status_code=503)
+
+    async def _generate_survival_plan(self, adapter, prompt: str) -> str:
+        from .companion import _completion_text
+
+        return _completion_text(await self._companion._generate(adapter, prompt))
 
     async def _ensure_minecraft_platform(self) -> dict[str, Any]:
         """Ensure one configured Minecraft platform is enabled and, when safe, live.
@@ -330,6 +451,8 @@ class MineAstrPlugin(Star):
         return bool(tasks)
 
     async def terminate(self):
+        self._survival_web_active = False
+        await self._survival.close()
         await self._worldmind.close()
         await self._companion.close()
         await self._knowledge.close()
@@ -972,6 +1095,8 @@ class MineAstrPlugin(Star):
         keep_count: int = 0,
         include_hotbar: bool = False,
         pickup_timeout_seconds: int = 20,
+        crop_id: str = "",
+        protected_regions_json: str = "",
     ) -> str:
         """向服务端托管的 AI 玩家提交一个受类型约束的动作任务，并等待实际完成或失败。
 
@@ -1004,7 +1129,9 @@ class MineAstrPlugin(Star):
             entity_name(str): interact_entity 可使用的实体名称；有 entity_id 时优先使用 ID。
             radius(int): farm_tend/collect_items 的操作半径。
             max_count(int): farm_tend/collect_items 的单次最大目标数，或 container_deposit 的最大存入数。
-            keep_count(int): container_deposit 对每种匹配物品至少保留的数量。
+            keep_count(int): container_deposit 保留的匹配物品数；farm_tend 每次补种后至少保留的同类种子数，不够时跳过。
+            crop_id(str): farm_tend 只收割此作物，例如 minecraft:wheat；留空表示任意支持的成熟作物。
+            protected_regions_json(str): 本任务临时禁区，JSON 数组，每项为 [完整维度ID, x1, y1, z1, x2, y2, z2]，两角都包含，最多八项。玩家说“别砍院子的树”但没有已确认边界时先询问或核对院子坐标，不得猜测或省略约束。每个相关任务都要明确传入。
             include_hotbar(bool): container_deposit 是否允许整理非当前手持的快捷栏物品。
             pickup_timeout_seconds(int): farm_tend 或 collect_items 收集掉落物的最长等待秒数。
         """
@@ -1033,6 +1160,24 @@ class MineAstrPlugin(Star):
                 {"ok": False, "error": "AstrBot 已启用 Agent 管理员审批；当前请求上下文不是管理员。"},
             )
         args: dict[str, Any] = {}
+        if protected_regions_json:
+            try:
+                if len(protected_regions_json) > 2048:
+                    raise ValueError
+                regions = json.loads(protected_regions_json)
+                if not isinstance(regions, list) or len(regions) > 8:
+                    raise ValueError
+                for region in regions:
+                    if (not isinstance(region, list) or len(region) != 7 or not isinstance(region[0], str)
+                            or len(region[0]) > 80 or not re.fullmatch(r"[a-z0-9_.-]+:[a-z0-9_./-]+", region[0])
+                            or any(type(coordinate) is not int or abs(coordinate) > 30_000_000 for coordinate in region[1:])):
+                        raise ValueError
+                if regions:
+                    args["protected_regions"] = regions
+            except (ValueError, TypeError):
+                return self._tool_json("MineAstr AI 玩家任务", {"ok": False, "error": "临时禁区需要最多八个有效的维度与两角整数坐标数组"})
+        if crop_id and selected != "farm_tend":
+            return self._tool_json("MineAstr AI 玩家任务", {"ok": False, "error": "crop_id 仅适用于 farm_tend"})
         if selected == "chat":
             args["message"] = message.strip()[:256]
         elif selected in {"goto", "look_at", "interact_block", "container_inspect", "container_transfer",
@@ -1047,8 +1192,17 @@ class MineAstrPlugin(Star):
                              "include_hotbar": bool(include_hotbar),
                              "max_items": max(1, min(2304, int(max_count)))})
             elif selected == "farm_tend":
+                crop = crop_id.strip()
+                if (crop and not re.fullmatch(r"(?:[a-z0-9_.-]+:)?[a-z0-9_./-]+", crop)) or len(crop) > 80:
+                    return self._tool_json("MineAstr AI 玩家任务", {"ok": False, "error": "无效的作物 ID"})
+                if type(keep_count) is not int or not 0 <= keep_count <= 2304:
+                    return self._tool_json("MineAstr AI 玩家任务", {"ok": False, "error": "种子保留量必须是 0 到 2304 的整数"})
                 args.update({"radius": max(1, min(8, int(radius))), "max_count": max(1, min(64, int(max_count))),
                              "pickup_timeout_seconds": max(2, min(120, int(pickup_timeout_seconds)))})
+                if crop:
+                    args["crop_id"] = crop if ":" in crop else f"minecraft:{crop}"
+                if keep_count:
+                    args["keep_count"] = keep_count
             elif selected == "furnace_process":
                 args.update({
                     "input_item": input_item.strip(), "input_count": max(1, min(64, int(input_count))),

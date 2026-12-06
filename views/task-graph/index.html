@@ -1,0 +1,28 @@
+<!doctype html>
+<html lang="zh-CN">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width,initial-scale=1">
+  <title>MineAstr 生存任务</title>
+  <link rel="stylesheet" href="style.css">
+  <script type="module" src="app.js"></script>
+</head>
+<body>
+<main>
+  <header>
+    <p class="eyebrow">MINEASTR / 实验功能</p>
+    <h1>生存任务图</h1>
+    <p id="goal"></p>
+    <p>仅限已授权的私有单人存档。开始后，Agent 将改变背包和世界；停止不会撤销已发生的变更。</p>
+  </header>
+  <section aria-label="新建运行" class="toolbar">
+    <label>单人存档 <select id="server" disabled><option value="">等待连接</option></select></label>
+    <button id="start" type="button" disabled>开始</button>
+    <button id="refresh" type="button" class="secondary" disabled>刷新</button>
+  </section>
+  <p id="notice" role="status" class="notice"></p>
+  <p id="action-error" role="alert" class="notice"></p>
+  <section id="runs" aria-label="运行记录"></section>
+</main>
+</body>
+</html>

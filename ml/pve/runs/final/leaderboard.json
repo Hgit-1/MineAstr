@@ -1,0 +1,77 @@
+{
+ "seeds": [
+  {
+   "seed": 1,
+   "val_accuracy": 0.90625,
+   "test_accuracy": 0.9131944444444444,
+   "best_epoch": 31,
+   "parameters": 21748,
+   "pid": 55357,
+   "dataloader_worker_pids": [
+    55487,
+    55495
+   ],
+   "elapsed_seconds": 8.13,
+   "wall_seconds": 9.27
+  },
+  {
+   "seed": 2,
+   "val_accuracy": 0.9089583333333333,
+   "test_accuracy": 0.9131944444444444,
+   "best_epoch": 25,
+   "parameters": 21748,
+   "pid": 55360,
+   "dataloader_worker_pids": [
+    55471,
+    55479
+   ],
+   "elapsed_seconds": 8.04,
+   "wall_seconds": 9.21
+  },
+  {
+   "seed": 3,
+   "val_accuracy": 0.9072916666666667,
+   "test_accuracy": 0.9090277777777778,
+   "best_epoch": 30,
+   "parameters": 21748,
+   "pid": 55363,
+   "dataloader_worker_pids": [
+    55470,
+    55478
+   ],
+   "elapsed_seconds": 8.09,
+   "wall_seconds": 9.23
+  },
+  {
+   "seed": 4,
+   "val_accuracy": 0.9045833333333333,
+   "test_accuracy": 0.9142361111111111,
+   "best_epoch": 39,
+   "parameters": 21748,
+   "pid": 55362,
+   "dataloader_worker_pids": [
+    55464,
+    55466
+   ],
+   "elapsed_seconds": 8.05,
+   "wall_seconds": 9.21
+  }
+ ],
+ "val_mean": 0.9067708333333333,
+ "val_stdev": 0.0015900351585910258,
+ "test_mean": 0.9124131944444445,
+ "test_stdev": 0.002000298371840789,
+ "winner": 2,
+ "config": {
+  "jobs": 4,
+  "max_jobs_cap": 4,
+  "threads_per_seed": 2,
+  "dataloader_workers": 2,
+  "epochs": 40,
+  "hidden": 96,
+  "batch_size": 128,
+  "lr": 0.003,
+  "include_real": false,
+  "device": "cpu"
+ }
+}

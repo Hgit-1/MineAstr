@@ -10,6 +10,17 @@ from astrbot.api import logger
 
 
 STATE_PATH = Path("data") / "mineastr" / "companion_sessions.json"
+# 不可逆动作按「改世界」与「动资源」两类各自限流。两组都要求确认，
+# 但预算分开计数，否则挖一格土会挤掉一次熔炼的额度。
+WORLD_CHANGE_ACTIONS = {"farm_tend", "interact_entity", "place_block", "dig_block"}
+RESOURCE_ACTIONS = {
+    "container_transfer", "container_deposit", "collect_items", "furnace_process",
+    "pickup_item", "craft", "use_item",
+}
+IRREVERSIBLE_ACTIONS = WORLD_CHANGE_ACTIONS | RESOURCE_ACTIONS
+# 同一动作的最小间隔：面板与陪伴同一秒各点一次，也只落一次世界变更。
+ACTION_MIN_INTERVAL_SECONDS = 12
+BUDGET_WINDOW_SECONDS = 3600
 
 
 def _response_data(response: Any) -> dict[str, Any]:
@@ -43,6 +54,7 @@ class CompanionCoordinator:
         state_path: Path = STATE_PATH,
         clock: Callable[[], float] = time.time,
         random_uniform: Callable[[float, float], float] = random.uniform,
+        action_reserved: Callable[[str], bool] = lambda _server_id: False,
     ):
         self.context = context
         self.adapter_getter = adapter_getter
@@ -50,6 +62,7 @@ class CompanionCoordinator:
         self.state_path = state_path
         self.clock = clock
         self.random_uniform = random_uniform
+        self.action_reserved = action_reserved
         self.sessions: dict[str, dict[str, Any]] = {}
         self._persona_prompts: dict[str, str] = {}
         self._runner: asyncio.Task | None = None
@@ -146,6 +159,12 @@ class CompanionCoordinator:
                 "next_plan_at": now,
                 "planning_failure_count": 0,
                 "linger_until": now + self._linger_seconds() if goal_completed else 0,
+                # Budget state lives with the session so a restart keeps the
+                # hourly window instead of granting a fresh allowance.
+                "budget_window_started": float(previous.get("budget_window_started") or now),
+                "world_changes": int(previous.get("world_changes") or 0),
+                "resource_actions": int(previous.get("resource_actions") or 0),
+                "recent_action_at": dict(previous.get("recent_action_at") or {}),
             }
         self._save()
         return response
@@ -173,6 +192,7 @@ class CompanionCoordinator:
             if (
                 bool(self._value("agent_companion_autonomous_planning_enabled", True))
                 and not session.get("goal_completed")
+                and not self.action_reserved(server_id)
                 and now >= float(session.get("next_plan_at") or 0)
                 and (server_id not in self._action_runners or self._action_runners[server_id].done())
             ):
@@ -233,10 +253,28 @@ class CompanionCoordinator:
                 session["planning_failure_count"] = 0
                 self._save()
                 return
+            # Merge order matters here, and it is deliberate:
+            #   1. the irreversible-action authorisation runs first, so a
+            #      refused/rate-limited action never reaches the queue;
+            #   2. `action_reserved` then yields the turn to the survival run,
+            #      which owns this server while it is active.
+            # Reversing the two would let an unauthorised action slip through
+            # whenever the survival run released the server on the next tick,
+            # and would skip the budget charge for actions that are then
+            # dropped. The authstrbot-plugin line added (1), the survival line
+            # added (2); both edits sat on the same `return`.
+            confirmed_irreversible = self._authorize_action(session, task_type)
+            if confirmed_irreversible is None:
+                session["next_plan_at"] = self.clock() + self.random_uniform(20, 60)
+                self._save()
+                return
+            if self.action_reserved(server_id):
+                return
             result = await adapter.submit_agent_task(
                 server_id, task_type, args, "", False,
                 {"requester_name": str(session.get("focus_player") or "")[:16],
                  "requester_platform": "minecraft_companion"},
+                bool(confirmed_irreversible),
             )
             result_data = _response_data(result)
             task = result_data.get("task") if isinstance(result_data.get("task"), dict) else {}
@@ -328,6 +366,39 @@ class CompanionCoordinator:
         if any(abs(args[key]) > 30_000_000 for key in ("x", "y", "z")):
             return "", {}
         return action, args
+
+    def _authorize_action(self, session: dict[str, Any], action: str) -> bool | None:
+        """Charge one irreversible action against the hourly budgets.
+
+        Returns ``True`` when the action needs the requester's explicit
+        confirmation (the adapter forwards it as ``confirmed_irreversible``),
+        ``False`` for reversible actions, and ``None`` when the action must be
+        dropped: too soon after the same action, or the hourly allowance for its
+        class is spent. Session state is the only counter, so the limits survive
+        a plugin reload.
+        """
+        now = self.clock()
+        started = float(session.get("budget_window_started") or now)
+        if now - started >= BUDGET_WINDOW_SECONDS:
+            session["budget_window_started"] = now
+            session["world_changes"] = 0
+            session["resource_actions"] = 0
+            session["recent_action_at"] = {}
+        recent = session.setdefault("recent_action_at", {})
+        if now - float(recent.get(action) or 0) < ACTION_MIN_INTERVAL_SECONDS:
+            return None
+        if action in WORLD_CHANGE_ACTIONS:
+            maximum = max(0, min(256, int(self._value("agent_companion_world_changes_per_hour", 32) or 0)))
+            if int(session.get("world_changes") or 0) >= maximum:
+                return None
+            session["world_changes"] = int(session.get("world_changes") or 0) + 1
+        if action in RESOURCE_ACTIONS:
+            maximum = max(0, min(256, int(self._value("agent_companion_resource_actions_per_hour", 16) or 0)))
+            if int(session.get("resource_actions") or 0) >= maximum:
+                return None
+            session["resource_actions"] = int(session.get("resource_actions") or 0) + 1
+        recent[action] = now
+        return action in IRREVERSIBLE_ACTIONS
 
     async def _proactive_turn(self, adapter: Any, server_id: str, session: dict[str, Any]) -> None:
         try:

@@ -1,0 +1,625 @@
+{
+ "model": "/home/mdfz31/桌面/MineAstr/.worktrees/auto-survival-plugin/../auto-survival-mod/src/agent/models/pve-combat.json",
+ "parameters": 21748,
+ "thresholds": {
+  "death_margin": 0.5,
+  "heavy_damage": 5.0,
+  "safe_damage": 0.5
+ },
+ "synthetic": {
+  "val": {
+   "model": {
+    "policy": "model",
+    "samples": 4800,
+    "accuracy": 0.909,
+    "confusion": {
+     "attack": {
+      "attack": 610,
+      "retreat": 73,
+      "keep_working": 29
+     },
+     "retreat": {
+      "attack": 113,
+      "retreat": 2604,
+      "keep_working": 153
+     },
+     "keep_working": {
+      "attack": 22,
+      "retreat": 47,
+      "keep_working": 1149
+     }
+    },
+    "retreat_required": 846,
+    "missed_retreat": 118,
+    "missed_retreat_rate": 0.1395,
+    "safe": 1017,
+    "false_alarms": 24,
+    "false_alarm_rate": 0.0236,
+    "damage_mae": 0.0625,
+    "bucket_accuracy": {
+     "retreat_required": 0.9113,
+     "safe": 0.9941,
+     "mixed": 0.8154,
+     "floor": 0.9736,
+     "unknown": null
+    }
+   },
+   "rule": {
+    "policy": "rule(isRetreatThreat+hp<=10)",
+    "samples": 4800,
+    "accuracy": 0.3804,
+    "confusion": {
+     "attack": {
+      "attack": 323,
+      "retreat": 17,
+      "keep_working": 372
+     },
+     "retreat": {
+      "attack": 1315,
+      "retreat": 833,
+      "keep_working": 722
+     },
+     "keep_working": {
+      "attack": 506,
+      "retreat": 42,
+      "keep_working": 670
+     }
+    },
+    "retreat_required": 846,
+    "missed_retreat": 782,
+    "missed_retreat_rate": 0.9243,
+    "safe": 1017,
+    "false_alarms": 27,
+    "false_alarm_rate": 0.0265,
+    "damage_mae": 0.0625,
+    "bucket_accuracy": {
+     "retreat_required": 0.0887,
+     "safe": 0.6283,
+     "mixed": 0.2203,
+     "floor": 0.6156,
+     "unknown": null
+    }
+   },
+   "majority": {
+    "policy": "majority(retreat)",
+    "samples": 4800,
+    "accuracy": 0.5979,
+    "confusion": {
+     "attack": {
+      "attack": 0,
+      "retreat": 712,
+      "keep_working": 0
+     },
+     "retreat": {
+      "attack": 0,
+      "retreat": 2870,
+      "keep_working": 0
+     },
+     "keep_working": {
+      "attack": 0,
+      "retreat": 1218,
+      "keep_working": 0
+     }
+    },
+    "retreat_required": 846,
+    "missed_retreat": 0,
+    "missed_retreat_rate": 0.0,
+    "safe": 1017,
+    "false_alarms": 1017,
+    "false_alarm_rate": 1.0,
+    "damage_mae": 0.0625,
+    "bucket_accuracy": {
+     "retreat_required": 0.9019,
+     "safe": 0.0177,
+     "mixed": 0.5185,
+     "floor": 1.0,
+     "unknown": null
+    }
+   },
+   "majority_label": "retreat",
+   "non_floor": {
+    "samples": 3624,
+    "model": {
+     "policy": "model",
+     "samples": 3624,
+     "accuracy": 0.888,
+     "confusion": {
+      "attack": {
+       "attack": 610,
+       "retreat": 73,
+       "keep_working": 29
+      },
+      "retreat": {
+       "attack": 105,
+       "retreat": 1459,
+       "keep_working": 130
+      },
+      "keep_working": {
+       "attack": 22,
+       "retreat": 47,
+       "keep_working": 1149
+      }
+     },
+     "retreat_required": 846,
+     "missed_retreat": 118,
+     "missed_retreat_rate": 0.1395,
+     "safe": 1017,
+     "false_alarms": 24,
+     "false_alarm_rate": 0.0236,
+     "damage_mae": 0.0551,
+     "bucket_accuracy": {
+      "retreat_required": 0.9113,
+      "safe": 0.9941,
+      "mixed": 0.8154,
+      "floor": null,
+      "unknown": null
+     }
+    },
+    "rule": {
+     "policy": "rule(isRetreatThreat+hp<=10)",
+     "samples": 3624,
+     "accuracy": 0.3041,
+     "confusion": {
+      "attack": {
+       "attack": 323,
+       "retreat": 17,
+       "keep_working": 372
+      },
+      "retreat": {
+       "attack": 1253,
+       "retreat": 109,
+       "keep_working": 332
+      },
+      "keep_working": {
+       "attack": 506,
+       "retreat": 42,
+       "keep_working": 670
+      }
+     },
+     "retreat_required": 846,
+     "missed_retreat": 782,
+     "missed_retreat_rate": 0.9243,
+     "safe": 1017,
+     "false_alarms": 27,
+     "false_alarm_rate": 0.0265,
+     "damage_mae": 0.0551,
+     "bucket_accuracy": {
+      "retreat_required": 0.0887,
+      "safe": 0.6283,
+      "mixed": 0.2203,
+      "floor": null,
+      "unknown": null
+     }
+    },
+    "majority": {
+     "policy": "majority(retreat)",
+     "samples": 3624,
+     "accuracy": 0.4674,
+     "confusion": {
+      "attack": {
+       "attack": 0,
+       "retreat": 712,
+       "keep_working": 0
+      },
+      "retreat": {
+       "attack": 0,
+       "retreat": 1694,
+       "keep_working": 0
+      },
+      "keep_working": {
+       "attack": 0,
+       "retreat": 1218,
+       "keep_working": 0
+      }
+     },
+     "retreat_required": 846,
+     "missed_retreat": 0,
+     "missed_retreat_rate": 0.0,
+     "safe": 1017,
+     "false_alarms": 1017,
+     "false_alarm_rate": 1.0,
+     "damage_mae": 0.0551,
+     "bucket_accuracy": {
+      "retreat_required": 0.9019,
+      "safe": 0.0177,
+      "mixed": 0.5185,
+      "floor": null,
+      "unknown": null
+     }
+    }
+   }
+  },
+  "test": {
+   "model": {
+    "policy": "model",
+    "samples": 2880,
+    "accuracy": 0.9132,
+    "confusion": {
+     "attack": {
+      "attack": 401,
+      "retreat": 36,
+      "keep_working": 14
+     },
+     "retreat": {
+      "attack": 67,
+      "retreat": 1538,
+      "keep_working": 90
+     },
+     "keep_working": {
+      "attack": 17,
+      "retreat": 26,
+      "keep_working": 691
+     }
+    },
+    "retreat_required": 481,
+    "missed_retreat": 46,
+    "missed_retreat_rate": 0.0956,
+    "safe": 679,
+    "false_alarms": 20,
+    "false_alarm_rate": 0.0295,
+    "damage_mae": 0.0634,
+    "bucket_accuracy": {
+     "retreat_required": 0.9231,
+     "safe": 0.9897,
+     "mixed": 0.8202,
+     "floor": 0.9672,
+     "unknown": null
+    }
+   },
+   "rule": {
+    "policy": "rule(isRetreatThreat+hp<=10)",
+    "samples": 2880,
+    "accuracy": 0.3948,
+    "confusion": {
+     "attack": {
+      "attack": 176,
+      "retreat": 13,
+      "keep_working": 262
+     },
+     "retreat": {
+      "attack": 776,
+      "retreat": 533,
+      "keep_working": 386
+     },
+     "keep_working": {
+      "attack": 277,
+      "retreat": 29,
+      "keep_working": 428
+     }
+    },
+    "retreat_required": 481,
+    "missed_retreat": 445,
+    "missed_retreat_rate": 0.9252,
+    "safe": 679,
+    "false_alarms": 22,
+    "false_alarm_rate": 0.0324,
+    "damage_mae": 0.0634,
+    "bucket_accuracy": {
+     "retreat_required": 0.0894,
+     "safe": 0.5994,
+     "mixed": 0.222,
+     "floor": 0.6567,
+     "unknown": null
+    }
+   },
+   "majority": {
+    "policy": "majority(retreat)",
+    "samples": 2880,
+    "accuracy": 0.5885,
+    "confusion": {
+     "attack": {
+      "attack": 0,
+      "retreat": 451,
+      "keep_working": 0
+     },
+     "retreat": {
+      "attack": 0,
+      "retreat": 1695,
+      "keep_working": 0
+     },
+     "keep_working": {
+      "attack": 0,
+      "retreat": 734,
+      "keep_working": 0
+     }
+    },
+    "retreat_required": 481,
+    "missed_retreat": 0,
+    "missed_retreat_rate": 0.0,
+    "safe": 679,
+    "false_alarms": 679,
+    "false_alarm_rate": 1.0,
+    "damage_mae": 0.0634,
+    "bucket_accuracy": {
+     "retreat_required": 0.9397,
+     "safe": 0.0191,
+     "mixed": 0.5187,
+     "floor": 1.0,
+     "unknown": null
+    }
+   },
+   "majority_label": "retreat",
+   "non_floor": {
+    "samples": 2178,
+    "model": {
+     "policy": "model",
+     "samples": 2178,
+     "accuracy": 0.8958,
+     "confusion": {
+      "attack": {
+       "attack": 401,
+       "retreat": 36,
+       "keep_working": 14
+      },
+      "retreat": {
+       "attack": 58,
+       "retreat": 859,
+       "keep_working": 76
+      },
+      "keep_working": {
+       "attack": 17,
+       "retreat": 26,
+       "keep_working": 691
+      }
+     },
+     "retreat_required": 481,
+     "missed_retreat": 46,
+     "missed_retreat_rate": 0.0956,
+     "safe": 679,
+     "false_alarms": 20,
+     "false_alarm_rate": 0.0295,
+     "damage_mae": 0.0551,
+     "bucket_accuracy": {
+      "retreat_required": 0.9231,
+      "safe": 0.9897,
+      "mixed": 0.8202,
+      "floor": null,
+      "unknown": null
+     }
+    },
+    "rule": {
+     "policy": "rule(isRetreatThreat+hp<=10)",
+     "samples": 2178,
+     "accuracy": 0.3104,
+     "confusion": {
+      "attack": {
+       "attack": 176,
+       "retreat": 13,
+       "keep_working": 262
+      },
+      "retreat": {
+       "attack": 734,
+       "retreat": 72,
+       "keep_working": 187
+      },
+      "keep_working": {
+       "attack": 277,
+       "retreat": 29,
+       "keep_working": 428
+      }
+     },
+     "retreat_required": 481,
+     "missed_retreat": 445,
+     "missed_retreat_rate": 0.9252,
+     "safe": 679,
+     "false_alarms": 22,
+     "false_alarm_rate": 0.0324,
+     "damage_mae": 0.0551,
+     "bucket_accuracy": {
+      "retreat_required": 0.0894,
+      "safe": 0.5994,
+      "mixed": 0.222,
+      "floor": null,
+      "unknown": null
+     }
+    },
+    "majority": {
+     "policy": "majority(retreat)",
+     "samples": 2178,
+     "accuracy": 0.4559,
+     "confusion": {
+      "attack": {
+       "attack": 0,
+       "retreat": 451,
+       "keep_working": 0
+      },
+      "retreat": {
+       "attack": 0,
+       "retreat": 993,
+       "keep_working": 0
+      },
+      "keep_working": {
+       "attack": 0,
+       "retreat": 734,
+       "keep_working": 0
+      }
+     },
+     "retreat_required": 481,
+     "missed_retreat": 0,
+     "missed_retreat_rate": 0.0,
+     "safe": 679,
+     "false_alarms": 679,
+     "false_alarm_rate": 1.0,
+     "damage_mae": 0.0551,
+     "bucket_accuracy": {
+      "retreat_required": 0.9397,
+      "safe": 0.0191,
+      "mixed": 0.5187,
+      "floor": null,
+      "unknown": null
+     }
+    }
+   }
+  }
+ },
+ "real": {
+  "val": {
+   "model": {
+    "policy": "model",
+    "samples": 72,
+    "accuracy": 0.0972,
+    "confusion": {
+     "attack": {
+      "attack": 1,
+      "retreat": 2,
+      "keep_working": 0
+     },
+     "retreat": {
+      "attack": 46,
+      "retreat": 5,
+      "keep_working": 4
+     },
+     "keep_working": {
+      "attack": 2,
+      "retreat": 11,
+      "keep_working": 1
+     }
+    },
+    "death_samples": 6,
+    "death_samples_not_retreated": 6,
+    "missed_retreat_rate": 1.0,
+    "false_alarm_rate": null,
+    "note": "real labels are observed behaviour, not outcomes; no counterfactual exists"
+   },
+   "rule": {
+    "policy": "rule(isRetreatThreat+hp<=10)",
+    "samples": 72,
+    "accuracy": 0.1389,
+    "confusion": {
+     "attack": {
+      "attack": 3,
+      "retreat": 0,
+      "keep_working": 0
+     },
+     "retreat": {
+      "attack": 5,
+      "retreat": 7,
+      "keep_working": 43
+     },
+     "keep_working": {
+      "attack": 14,
+      "retreat": 0,
+      "keep_working": 0
+     }
+    },
+    "death_samples": 6,
+    "death_samples_not_retreated": 6,
+    "missed_retreat_rate": 1.0,
+    "false_alarm_rate": null,
+    "note": "real labels are observed behaviour, not outcomes; no counterfactual exists"
+   },
+   "majority": {
+    "policy": "majority(retreat)",
+    "samples": 72,
+    "accuracy": 0.7639,
+    "confusion": {
+     "attack": {
+      "attack": 0,
+      "retreat": 3,
+      "keep_working": 0
+     },
+     "retreat": {
+      "attack": 0,
+      "retreat": 55,
+      "keep_working": 0
+     },
+     "keep_working": {
+      "attack": 0,
+      "retreat": 14,
+      "keep_working": 0
+     }
+    },
+    "death_samples": 6,
+    "death_samples_not_retreated": 0,
+    "missed_retreat_rate": 0.0,
+    "false_alarm_rate": null,
+    "note": "real labels are observed behaviour, not outcomes; no counterfactual exists"
+   },
+   "majority_label": "retreat"
+  },
+  "test": {
+   "model": {
+    "policy": "model",
+    "samples": 336,
+    "accuracy": 0.0923,
+    "confusion": {
+     "attack": {
+      "attack": 8,
+      "retreat": 41,
+      "keep_working": 5
+     },
+     "retreat": {
+      "attack": 153,
+      "retreat": 17,
+      "keep_working": 69
+     },
+     "keep_working": {
+      "attack": 12,
+      "retreat": 25,
+      "keep_working": 6
+     }
+    },
+    "death_samples": 31,
+    "death_samples_not_retreated": 31,
+    "missed_retreat_rate": 1.0,
+    "false_alarm_rate": null,
+    "note": "real labels are observed behaviour, not outcomes; no counterfactual exists"
+   },
+   "rule": {
+    "policy": "rule(isRetreatThreat+hp<=10)",
+    "samples": 336,
+    "accuracy": 0.2857,
+    "confusion": {
+     "attack": {
+      "attack": 54,
+      "retreat": 0,
+      "keep_working": 0
+     },
+     "retreat": {
+      "attack": 24,
+      "retreat": 42,
+      "keep_working": 173
+     },
+     "keep_working": {
+      "attack": 43,
+      "retreat": 0,
+      "keep_working": 0
+     }
+    },
+    "death_samples": 31,
+    "death_samples_not_retreated": 26,
+    "missed_retreat_rate": 0.8387,
+    "false_alarm_rate": null,
+    "note": "real labels are observed behaviour, not outcomes; no counterfactual exists"
+   },
+   "majority": {
+    "policy": "majority(retreat)",
+    "samples": 336,
+    "accuracy": 0.7113,
+    "confusion": {
+     "attack": {
+      "attack": 0,
+      "retreat": 54,
+      "keep_working": 0
+     },
+     "retreat": {
+      "attack": 0,
+      "retreat": 239,
+      "keep_working": 0
+     },
+     "keep_working": {
+      "attack": 0,
+      "retreat": 43,
+      "keep_working": 0
+     }
+    },
+    "death_samples": 31,
+    "death_samples_not_retreated": 0,
+    "missed_retreat_rate": 0.0,
+    "false_alarm_rate": null,
+    "note": "real labels are observed behaviour, not outcomes; no counterfactual exists"
+   },
+   "majority_label": "retreat"
+  }
+ }
+}

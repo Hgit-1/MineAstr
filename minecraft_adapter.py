@@ -577,6 +577,15 @@ class MinecraftConnectionManager:
         ws, _ = await self._select_connection(server_id)
         return await self._query_ws(ws, query_type, params=params, timeout=timeout)
 
+    async def query_unique_survival(self, server_id: str, query_type: str, params: dict | None = None, timeout: float = 8) -> dict:
+        async with self._lock:
+            matches = [(ws, meta) for ws, meta in self._connections.items()
+                       if not ws.closed and str(meta.get('server_id')) == server_id]
+            if len(matches) != 1 or 'survival_session' not in matches[0][1].get('query_capabilities', []):
+                raise RuntimeError('当前连接未提供唯一的生存任务能力')
+            ws = matches[0][0]
+        return await self._query_ws(ws, query_type, params=params, timeout=timeout)
+
     async def query_all(self, query_type: str) -> list[dict[str, Any]]:
         async with self._lock:
             targets = [
@@ -1052,6 +1061,34 @@ class MinecraftPlatformAdapter(Platform):
             params=params,
             timeout=self.screenshot_timeout_seconds,
         )
+
+    async def survival_server_ids(self) -> list[str]:
+        connections = await self.connection_manager.snapshot()
+        ids = [str(meta['server_id']) for meta in connections if meta.get('server_id')]
+        return [str(meta['server_id']) for meta in connections
+                if meta.get('server_id') and ids.count(str(meta['server_id'])) == 1
+                and 'survival_session' in meta.get('query_capabilities', [])]
+
+    async def query_survival(self, server_id: str, operation: str, params: dict | None = None) -> dict:
+        if operation not in {'session', 'start', 'stop', 'evidence', 'validate', 'status', 'observe'}:
+            raise ValueError('未知生存任务请求')
+        if operation == 'status':
+            query = 'agent_status'
+        elif operation == 'observe':
+            query = 'agent_observe'
+        else:
+            query = f'survival_{operation}'
+        return await self.connection_manager.query_unique_survival(server_id, query, params=params)
+
+    async def submit_survival_action(self, server_id: str, world_id: str, run_id: str,
+                                     authorization: str, task_id: str, op: str, args: dict) -> dict:
+        if not self.agent_actions_enabled or self.agent_require_admin_approval:
+            raise RuntimeError('AstrBot 配置未允许自主生存动作')
+        return await self.connection_manager.query_unique_survival(server_id, 'agent_task', params={
+            'task_id': task_id, 'task_type': op, 'args': args,
+            'survival_run_id': run_id, 'survival_authorization': authorization,
+            'survival_world_id': world_id,
+        }, timeout=10)
 
     async def query_agent_status(self, server_id: str | None = None) -> dict[str, Any]:
         return await self.connection_manager.query("agent_status", server_id, timeout=8.0)

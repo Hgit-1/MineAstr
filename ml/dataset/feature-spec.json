@@ -1,0 +1,217 @@
+{
+  "action_history": 6,
+  "action_vocab": [
+    "dig_block",
+    "collect_items",
+    "craft",
+    "place_block",
+    "soil_staircase",
+    "mine_descent",
+    "stair_exit",
+    "survey_terrain",
+    "cave_enter",
+    "cave_inspect",
+    "cave_exit",
+    "explore"
+  ],
+  "candidate_dim": 8,
+  "candidate_features": [
+    {
+      "name": "dx",
+      "norm": "unit x",
+      "source": "candidate - position"
+    },
+    {
+      "name": "dz",
+      "norm": "unit z",
+      "source": "candidate - position"
+    },
+    {
+      "name": "dy",
+      "norm": "clip(dy/4)",
+      "source": "candidate - position"
+    },
+    {
+      "name": "dist",
+      "norm": "clip(dist/16)",
+      "source": "candidate - position"
+    },
+    {
+      "name": "visited",
+      "norm": "0/1",
+      "source": "own visited-cell memory"
+    },
+    {
+      "name": "visit_count",
+      "norm": "min(n,8)/8",
+      "source": "own visited-cell memory"
+    },
+    {
+      "name": "target_align",
+      "norm": "-1..1",
+      "source": "candidate dir vs own target bearing"
+    },
+    {
+      "name": "height_known",
+      "norm": "0/1",
+      "source": "1 when the candidate cell height was observed"
+    }
+  ],
+  "direction_dim": 9,
+  "directions": [
+    "N",
+    "NE",
+    "E",
+    "SE",
+    "S",
+    "SW",
+    "W",
+    "NW",
+    "STAY"
+  ],
+  "state_dim": 50,
+  "state_features": [
+    {
+      "name": "health",
+      "norm": "clip(hp/20)",
+      "source": "log POSITION health / bot.health"
+    },
+    {
+      "name": "food",
+      "norm": "clip(food/20)",
+      "source": "INITIAL food / bot.food"
+    },
+    {
+      "name": "y_rel",
+      "norm": "clip((y-64)/64)",
+      "source": "own position"
+    },
+    {
+      "name": "depth_below_start",
+      "norm": "clip((start_y-y)/24)",
+      "source": "own position vs run start"
+    },
+    {
+      "name": "obs_log",
+      "norm": "min(obs,8)/8",
+      "source": "server inventory_at_least receipts"
+    },
+    {
+      "name": "obs_planks",
+      "norm": "min(obs,8)/8",
+      "source": "server inventory_at_least receipts"
+    },
+    {
+      "name": "obs_stick",
+      "norm": "min(obs,8)/8",
+      "source": "server inventory_at_least receipts"
+    },
+    {
+      "name": "obs_cobble",
+      "norm": "min(obs,16)/16",
+      "source": "server inventory_at_least receipts"
+    },
+    {
+      "name": "obs_wooden_pickaxe",
+      "norm": "0/1",
+      "source": "server inventory_at_least receipts"
+    },
+    {
+      "name": "obs_stone_pickaxe",
+      "norm": "0/1",
+      "source": "server inventory_at_least receipts"
+    },
+    {
+      "name": "obs_iron_pickaxe",
+      "norm": "0/1",
+      "source": "server inventory_at_least receipts"
+    },
+    {
+      "name": "obs_raw_iron",
+      "norm": "min(obs,4)/4",
+      "source": "server inventory_at_least receipts"
+    },
+    {
+      "name": "obs_iron_ingot",
+      "norm": "min(obs,4)/4",
+      "source": "server inventory_at_least receipts"
+    },
+    {
+      "name": "obs_furnace",
+      "norm": "0/1",
+      "source": "server inventory_at_least receipts"
+    },
+    {
+      "name": "speed_mean",
+      "norm": "clip(v/4)",
+      "source": "past 30 s position stream"
+    },
+    {
+      "name": "speed_std",
+      "norm": "clip(sd/2)",
+      "source": "past 30 s position stream"
+    },
+    {
+      "name": "stall_ratio",
+      "norm": "0..1",
+      "source": "past 30 s position stream"
+    },
+    {
+      "name": "distinct_cells_30s",
+      "norm": "min(n,16)/16",
+      "source": "past 30 s position stream"
+    },
+    {
+      "name": "time_norm",
+      "norm": "clip(t/600)",
+      "source": "run clock"
+    },
+    {
+      "name": "has_target",
+      "norm": "0/1",
+      "source": "own announced route / dispatched action"
+    },
+    {
+      "name": "target_dx",
+      "norm": "-1..1",
+      "source": "own announced route / dispatched action"
+    },
+    {
+      "name": "target_dz",
+      "norm": "-1..1",
+      "source": "own announced route / dispatched action"
+    },
+    {
+      "name": "target_dy",
+      "norm": "-1..1",
+      "source": "own announced route / dispatched action"
+    },
+    {
+      "name": "health_tier",
+      "norm": "0..1 (tier/4)",
+      "source": "survival-policy healthTier"
+    },
+    {
+      "name": "below_sea_level",
+      "norm": "0/1",
+      "source": "own position (y<62 proxy for underground)"
+    },
+    {
+      "name": "recent_blocked_ratio",
+      "norm": "0..1",
+      "source": "GRAPH blocked lines / agent action results"
+    }
+  ],
+  "tactic_dim": 8,
+  "tactics": [
+    "travel",
+    "descend",
+    "mine",
+    "collect",
+    "craft",
+    "place",
+    "enter_cave",
+    "exit_route"
+  ],
+  "version": 1
+}
