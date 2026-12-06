@@ -76,6 +76,9 @@ tasks.register('packageAgentRuntime', Zip) {
 
 tasks.named('processResources').configure {
     dependsOn tasks.named('packageAgentRuntime')
+    from('tools/record_to_rerun.py') {
+        into 'mineastr-recorder'
+    }
 }
 
 repositories.clear()

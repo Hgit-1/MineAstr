@@ -41,3 +41,12 @@ bin/
 # OS
 Thumbs.db
 .DS_Store
+
+# Local Minecraft instances and generated test state
+/run-main/
+/run-move/
+/run-move02/
+/run-move03/
+/run-move04/
+/runtime-state/
+/config/fml.toml

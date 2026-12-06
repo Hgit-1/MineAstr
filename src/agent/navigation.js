@@ -1,6 +1,11 @@
 'use strict'
 
 const { Vec3 } = require('vec3')
+const { straightSprintRun } = require('./exploration-movement')
+const {
+  applySprint, climbColumn, exploreExtensionDistance, exploreLegPolicy, hazardName, plausibleTravelMilliseconds,
+  releaseSprint, sprintPolicy, sprintVerdict, terrainStandingState
+} = require('./navigation-policy')
 
 function floorNode(position) {
   return {
@@ -37,6 +42,20 @@ function defaultTimeoutMilliseconds(distance) {
   return Math.max(120_000, Math.min(900_000, Math.ceil(distance / 2) * 1000))
 }
 
+/**
+ * Raise a caller's timeout to a physically plausible one.
+ *
+ * `explore` used to pass a flat 3-7 s for legs that were 8-16 blocks away, so
+ * the clock - not the terrain - ended most surveys. The floor is computed from
+ * the leg's own length at sprint speed with a detour factor, so a genuinely
+ * short hop keeps its short budget and a long leg gets the time it needs.
+ */
+function effectiveTimeoutMilliseconds(requested, distance, options = {}) {
+  const floor = plausibleTravelMilliseconds(distance, options)
+  if (!Number.isFinite(requested)) return Math.max(floor, defaultTimeoutMilliseconds(distance))
+  return requested >= floor ? requested : floor
+}
+
 function applyPathfinderCollisionCompatibility(bot, minecraftVersion = bot?.version) {
   const version = String(minecraftVersion || '')
   const physics = bot?.physics
@@ -63,9 +82,29 @@ function applyPathfinderCollisionCompatibility(bot, minecraftVersion = bot?.vers
 
 async function navigateTo(bot, goals, target, options = {}) {
   if (!bot?.entity?.position || !bot?.pathfinder?.goto) throw new Error('Bot 尚未准备好寻路')
+  // Sprint is opt-in per call and owned here: the pathfinder's own
+  // `allowSprinting` would otherwise sprint unconditionally on any straight
+  // path, including along one-block ledges and the last two blocks before a
+  // goal. See `sprintVerdict` in navigation-policy.js for the full rule.
+  const sprint = sprintPolicy(options)
+  const sprintState = { sprinting: false, reason: 'init' }
+  const movements = bot.pathfinder.movements
+  const climbingWasDisabled = movements?.mineastrClimbingDisabled
+  try {
+    return await navigateWithSprint(bot, goals, target, { ...options, sprintPolicy: sprint }, sprintState)
+  } finally {
+    releaseSprint(bot, sprintState)
+    if (movements) {
+      if (climbingWasDisabled === undefined) delete movements.mineastrClimbingDisabled
+      else movements.mineastrClimbingDisabled = climbingWasDisabled
+    }
+  }
+}
+
+async function navigateWithSprint(bot, goals, target, options, sprintState) {
   const assertActive = typeof options.assertActive === 'function' ? options.assertActive : () => {}
   const emit = typeof options.emit === 'function' ? options.emit : () => {}
-  const tolerance = boundedInteger(options.tolerance, 2, 1, 8)
+  const tolerance = boundedInteger(options.tolerance, 2, 0, 8)
   const segmentLength = boundedInteger(options.segmentLength, 24, 8, 48)
   const stallTimeoutMilliseconds = boundedInteger(options.stallTimeoutMilliseconds, 8_000, 100, 60_000)
   const actionStallTimeoutMilliseconds = boundedInteger(
@@ -79,12 +118,27 @@ async function navigateTo(bot, goals, target, options = {}) {
   const unstuckMovementMilliseconds = boundedInteger(options.unstuckMovementMilliseconds, 900, 100, 2_000)
   const startedAt = Date.now()
   const initialDistance = horizontalDistance(bot.entity.position, target)
+  const surveyStart = isExplorationCall(options)
+    ? { x: bot.entity.position.x, z: bot.entity.position.z }
+    : null
   const timeoutMilliseconds = boundedInteger(
     options.timeoutMilliseconds,
     defaultTimeoutMilliseconds(initialDistance),
-    10_000,
+    // A caller's own budget is allowed to be short, but it is raised to a
+    // physically plausible floor below. Zero here means "derive from distance".
+    0,
     900_000
   )
+  const budgetDistance = options.exploreLeg === true && Number.isFinite(options.exploreBudgetDistance)
+    ? Math.min(initialDistance, Math.max(segmentLength, options.exploreBudgetDistance)) : initialDistance
+  const navigationBudget = options.exploreLeg === true || timeoutMilliseconds === 0
+    ? effectiveTimeoutMilliseconds(timeoutMilliseconds || null, budgetDistance,
+      { sprint: options.sprintPolicy?.enabled !== false && options.sprintEnabled !== false })
+    : timeoutMilliseconds
+  const startHealth = Number(bot.health)
+  const surveyHealthy = () => !options.explorationMovement || !Number.isFinite(startHealth)
+    || (bot.health >= (options.minimumHealth ?? 10) && startHealth - bot.health <= 4)
+  const underwater = { since: null, recoveries: 0 }
   let attempts = 0
   let consecutiveStalls = 0
   let zeroMovementRecoveries = 0
@@ -113,6 +167,17 @@ async function navigateTo(bot, goals, target, options = {}) {
     while (true) {
       assertActive()
       const current = bot.entity.position
+      if (!surveyHealthy()) throw navigationError('探索受到过多伤害，已停止', target, current, attempts, startedAt)
+      if (Date.now() - startedAt >= navigationBudget) {
+        throw navigationError('寻路超时', target, current, attempts, startedAt)
+      }
+      if (mustSurface(bot, underwater)) {
+        cancelPathfinder(bot)
+        if (++underwater.recoveries > 2) throw navigationError('反复进入深水，停止此路线', target, current, attempts, startedAt)
+        await swimToAir(bot, {assertActive, emit, isForbidden: options.isForbidden})
+        underwater.since = null
+        continue
+      }
       while (corridorIndex < corridor.length - 1 && corridorPointReached(current, corridor[corridorIndex])) corridorIndex += 1
       const stitchedTarget = corridor[corridorIndex] || target
       if (routeBackend === 'roadweaver-hybrid' && standPositionState(bot, stitchedTarget) === 'invalid') {
@@ -153,11 +218,17 @@ async function navigateTo(bot, goals, target, options = {}) {
           : new goals.GoalNearXZ(checkpoint.x, checkpoint.z, 3)
 
       if (goalReached(goal, current)) {
-        if (!finalGoal) continue
-        return navigationResult(target, current, tolerance, attempts, startedAt)
-      }
-      if (Date.now() - startedAt > timeoutMilliseconds) {
-        throw navigationError('寻路超时', target, current, attempts, startedAt)
+        if (finalGoal) {
+          return await extendExplorationLeg(
+            bot, goals, target, options,
+            navigationResult(target, current, tolerance, attempts, startedAt, sprintStats(sprintState, startedAt)),
+            sprintState, surveyStart
+          )
+        }
+        if (recoverySegment) recoveryOffset = 0
+        else if (corridorIndex < corridor.length - 1) corridorIndex += 1
+        else throw navigationError('寻路检查点没有进展', target, current, attempts, startedAt)
+        continue
       }
 
       attempts += 1
@@ -206,7 +277,7 @@ async function navigateTo(bot, goals, target, options = {}) {
         await runPathfinderSegment(bot, goal, {
           deadlineMilliseconds: Math.max(
             1,
-            Math.min(segmentTimeoutMilliseconds, timeoutMilliseconds - (Date.now() - startedAt))
+            Math.min(segmentTimeoutMilliseconds, navigationBudget - (Date.now() - startedAt))
           ),
           stallTimeoutMilliseconds,
           actionStallTimeoutMilliseconds,
@@ -215,13 +286,42 @@ async function navigateTo(bot, goals, target, options = {}) {
           assertActive,
           emit,
           attempt: attempts,
-          getServerAwareness: options.getServerAwareness
+          getServerAwareness: options.getServerAwareness,
+          onRoute: options.onRoute,
+          observeProgress: options.observeProgress,
+          explorationMovement: options.explorationMovement,
+          minimumHealth: options.minimumHealth,
+          blockAwareness: options.blockAwareness,
+          isForbidden: options.isForbidden,
+          surveyHealthy,
+          mustSurface: () => mustSurface(bot, underwater),
+          sprintPolicy: options.sprintPolicy,
+          sprintState,
+          sprintTarget: checkpoint,
+          sprintGoalDistance: () => horizontalDistance(bot.entity.position, target)
         })
       } catch (error) {
         pathError = error
       }
       assertActive()
-      if (pathError?.code === 'NAVIGATION_PROTECTED_BLOCK') throw pathError
+      if (pathError?.code === 'NAVIGATION_SURFACE_REQUIRED') continue
+      if (pathError?.code === 'NAVIGATION_OBSERVATION_STOP') {
+        return {
+          ...navigationResult(target, bot.entity.position, tolerance, attempts, startedAt,
+            sprintStats(sprintState, startedAt)),
+          observation_stop: true
+        }
+      }
+      if (pathError?.code === 'NAVIGATION_PROTECTED_BLOCK' || pathError?.code === 'NAVIGATION_SURVEY_DAMAGE') throw pathError
+      if (pathError?.code === 'NAVIGATION_CLIMB_STOPPED' || (pathError?.code === 'NAVIGATION_STALLED'
+          && pathError.diagnostics?.last_path_update?.route_modes?.includes('climb'))) {
+        const moves = bot.pathfinder.movements
+        const safe = bot.entity.onGround && standPositionState(bot, bot.entity.position, options) === 'valid'
+        if (!safe || !moves || moves.mineastrClimbingDisabled) throw pathError
+        moves.mineastrClimbingDisabled = true
+        emit({ type: 'navigation_climb_fallback', position: vectorJson(bot.entity.position) })
+        continue
+      }
 
       let physicalRecovery = null
       let pathfinderMovedBeforeRecovery = null
@@ -230,6 +330,7 @@ async function navigateTo(bot, goals, target, options = {}) {
       if (['NAVIGATION_STALLED', 'NAVIGATION_SERVER_COLLISION'].includes(pathError?.code)) {
         const serverPhysics = authoritativeServerPhysics(options.getServerAwareness)
         if (serverPhysics?.collision_free === false) {
+          if (options.allowServerUnembed === false) throw pathError
           // Do not apply blind movement controls while the authoritative server
           // says the player is already inside a block. In indoor builds that
           // used to push the Bot over a platform edge before the conservative
@@ -282,7 +383,12 @@ async function navigateTo(bot, goals, target, options = {}) {
           pathfinderMovedBeforeRecovery = spatialDistance(attemptStart, stalledAt)
           stalledAvoidancePoint = obstaclePoint(stalledAt, checkpoint)
           addAvoidanceZone(localAvoidanceZones, stalledAvoidancePoint)
-          physicalRecovery = await performPhysicalUnstuck(bot, stitchedTarget, {
+          // Blind control bursts bypass the movement graph: in round 137 a
+          // forward jump off a dry tread sent the Bot into a river. Terrain
+          // actions keep the avoidance/replan but require a checked path.
+          physicalRecovery = options.allowPhysicalUnstuck === false
+            ? { attempted: false, reason: 'verified_terrain_route_required' }
+            : await performPhysicalUnstuck(bot, stitchedTarget, {
             durationMilliseconds: unstuckMovementMilliseconds,
             lateralOffset: recoveryOffset || (attempts % 2 === 0 ? -3 : 3),
             strategyIndex: consecutiveStalls,
@@ -297,7 +403,8 @@ async function navigateTo(bot, goals, target, options = {}) {
               && Number(physicalRecovery.moved_distance || 0) < 0.2) {
             zeroMovementRecoveries += 1
           } else if (Number(physicalRecovery?.moved_distance || 0) >= 0.2) zeroMovementRecoveries = 0
-          if (zeroMovementRecoveries >= 3 && Date.now() - lastServerUnembedRequestAt >= 10_000) {
+          if (options.allowServerUnembed !== false && zeroMovementRecoveries >= 3
+              && Date.now() - lastServerUnembedRequestAt >= 10_000) {
             lastServerUnembedRequestAt = Date.now()
             emit({
               type: 'navigation_server_unembed_requested',
@@ -348,7 +455,13 @@ async function navigateTo(bot, goals, target, options = {}) {
           position: vectorJson(actual),
           remaining_distance: round(spatialDistance(actual, target))
         })
-        if (finalGoal) return navigationResult(target, actual, tolerance, attempts, startedAt)
+        if (finalGoal) {
+          return await extendExplorationLeg(
+            bot, goals, target, options,
+            navigationResult(target, actual, tolerance, attempts, startedAt, sprintStats(sprintState, startedAt)),
+            sprintState, surveyStart
+          )
+        }
         options.onCheckpoint?.({
           target: vectorJson(target), position: vectorJson(actual), route_backend: routeBackend,
           corridor_index: corridorIndex, route_points: corridor.length, global_reroutes: globalReroutes
@@ -524,6 +637,253 @@ function planGlobalRoute(start, target, options) {
 
 function corridorPointReached(current, point) {
   return point?.require_y ? spatialDistance(current, point) <= 3 : horizontalDistance(current, point) <= 5
+}
+
+/** The argument signature `explore()` uses for its loose survey candidates.
+ *
+ * `explore` dispatches a candidate as
+ * `navigate(candidate.p, candidate.exact ? 0 : 1, candidate.exact ? 3 : 7, observeProgress)`
+ * (survival-actions.js). Precise landings - a stair step, a cave mouth, a
+ * controlled drop - always use tolerance 0 and a 3-5 s budget; `near()` uses
+ * tolerance = its approach range (2) with the 18 s default. Only the loose
+ * exploration candidate is `(1, 7)`.
+ */
+const EXPLORE_LOOSE_TOLERANCE = 1
+const EXPLORE_LOOSE_SECONDS = 7
+
+/**
+ * Whether this call is an exploration survey rather than a precise landing.
+ *
+ * A precise step is judged by whether the Bot ended on one exact cell, so
+ * extending it would break the caller's own post-condition. Two independent
+ * signals are accepted:
+ *
+ * * a progress observer (which only the mineral seeks install), and
+ * * the loose explore signature above, which is how a wood or stone survey is
+ *   dispatched - exactly the surveys that used to shuffle 5-15 blocks.
+ *
+ * `options.exploreLeg` lets a caller or a test opt in or out explicitly, so
+ * this never depends on guessing alone.
+ */
+function isExplorationCall(options) {
+  if (options.exploreLeg === false) return false
+  if (options.exploreLeg === true) return true
+  if (typeof options.observeProgress === 'function') return true
+  const tolerance = boundedInteger(options.tolerance, -1, -1, 8)
+  const seconds = boundedInteger(options.timeoutMilliseconds, -1, -1, 900_000)
+  return tolerance === EXPLORE_LOOSE_TOLERANCE
+    && seconds === EXPLORE_LOOSE_SECONDS * 1_000
+}
+
+/**
+ * Continue an exploration leg past the requested cell, along the same bearing.
+ *
+ * The baseline this fixes (364 real surveys, 25 recorded rounds) is a median of
+ * 7.7 blocks per survey and a hard maximum of 14.5: the walk never left the
+ * 5-15 block ring `explore` samples. The extension only ever lands on a cell
+ * that is (a) the same terrace (|dy| <= 1), (b) reachable through a connected
+ * chain of standable cells, and (c) not adjacent to liquid or lava. It is
+ * abandoned silently if no such chain exists, so a survey that could already
+ * complete today still completes.
+ */
+function extendedExploreTarget(bot, target, options = {}, start = bot?.entity?.position) {
+  if (!isExplorationCall(options) || !start || !target) return null
+  const arrival = bot?.entity?.position
+  if (!arrival) return null
+  // Use the outbound bearing between block centers, never the residual
+  // offset between the bot's arrival and the integer goal coordinates.
+  const startX = Math.floor(start.x) + 0.5
+  const startZ = Math.floor(start.z) + 0.5
+  const targetX = Math.floor(target.x) + 0.5
+  const targetZ = Math.floor(target.z) + 0.5
+  const bearingX = targetX - startX
+  const bearingZ = targetZ - startZ
+  const requested = Math.hypot(bearingX, bearingZ)
+  if (!(requested > 0.5)) return null
+  const extra = exploreExtensionDistance(requested, options)
+  if (extra <= 0) return null
+  const policy = exploreLegPolicy(options)
+  const stepX = bearingX / requested
+  const stepZ = bearingZ / requested
+  const goal = Math.min(policy.maxDistance, requested + extra)
+  const forbidden = typeof options.isForbidden === 'function' ? options.isForbidden : () => false
+  const dimension = typeof options.dimension === 'function' ? options.dimension() : options.dimension
+  const baseY = Math.floor(Number(target.y))
+  const forward = (x, z) => (x - targetX) * stepX + (z - targetZ) * stepZ
+  const arrivalForward = Math.max(0, forward(arrival.x, arrival.z))
+  let best = null
+  let progress = 0
+  // Sample the forward chain from the target, not the route already walked.
+  // A far cell behind a wall is not a longer survey, it is a failed survey.
+  for (let offset = 1; requested + offset <= goal; offset++) {
+    const cell = {
+      x: Math.floor(targetX + stepX * offset),
+      y: baseY,
+      z: Math.floor(targetZ + stepZ * offset)
+    }
+    if (cell.x === best?.x && cell.z === best?.z) continue
+    const standing = { x: cell.x, y: cell.y, z: cell.z }
+    if (forbidden(standing, dimension)) break
+    // Same terrace only: a survey that climbs or descends is a different walk.
+    if (Math.abs(standing.y - baseY) > policy.maxStep) break
+    const support = safeBlockAt(bot, { x: cell.x, y: cell.y - 1, z: cell.z })
+    if (!support || support.boundingBox === 'empty') break
+    if (hazardName(support)) break
+    if (standPositionState(bot, standing) !== 'valid') break
+    if (adjacentHazard(bot, standing)) break
+    // The cell in between must be walkable too, otherwise this would ask the
+    // pathfinder for a jump the survey is not allowed to make.
+    if (!isSafeStandPosition(bot, { x: cell.x, y: cell.y, z: cell.z })) break
+    const cellForward = forward(cell.x + 0.5, cell.z + 0.5)
+    if (cellForward <= arrivalForward) continue
+    best = standing
+    progress = cellForward - arrivalForward
+  }
+  if (!best || progress < policy.minExtension) return null
+  const reached = Math.hypot(best.x + 0.5 - startX, best.z + 0.5 - startZ)
+  return { target: best, requested_distance: round(requested), extended_distance: round(reached) }
+}
+
+function adjacentHazard(bot, position) {
+  for (const [dx, dz] of [[1, 0], [-1, 0], [0, 1], [0, -1]]) {
+    for (const dy of [-1, 0, 1]) {
+      if (hazardName(safeBlockAt(bot, { x: position.x + dx, y: position.y + dy, z: position.z + dz }))) return true
+    }
+  }
+  return false
+}
+
+/**
+ * After a survey reaches its requested cell, try one bounded extension.
+ *
+ * A failure here is not a survey failure: the walk already produced the
+ * observation the caller asked for, so the original result is returned and the
+ * caller loses nothing but the extra distance.
+ */
+async function extendExplorationLeg(bot, goals, target, options, result, sprintState, surveyStart) {
+  if (!surveyStart) return result
+  let extension = null
+  try {
+    extension = extendedExploreTarget(bot, target, options, surveyStart)
+  } catch (_) {
+    return result
+  }
+  if (!extension) return result
+  const from = { ...bot.entity.position }
+  try {
+    const before = horizontalDistance(bot.entity.position, target)
+    const remaining = extension.extended_distance - extension.requested_distance
+    const extended = await navigateWithSprint(bot, goals, extension.target, {
+      ...options,
+      tolerance: 1,
+      timeoutMilliseconds: effectiveTimeoutMilliseconds(
+        plausibleTravelMilliseconds(Math.max(1, remaining)), extension.extended_distance,
+        { sprint: options.sprintPolicy?.enabled !== false }
+      ),
+      // The extension is one bounded leg; it must not extend itself again.
+      exploreLeg: false
+    }, sprintState)
+    const walked = horizontalDistance(from, bot.entity.position)
+    if (walked < 1 && !extended.observation_stop) return result
+    try {
+      options.emit?.({
+        type: 'navigation_explore_leg_extended',
+        requested_distance: extension.requested_distance,
+        extended_distance: round(walked),
+        target: vectorJson(extension.target),
+        position: vectorJson(bot.entity.position),
+        before_distance: round(before)
+      })
+    } catch (_) {}
+    return {
+      ...extended,
+      observation_stop: extended.observation_stop === true || result.observation_stop === true,
+      explore_extension: { requested_distance: extension.requested_distance, extended_distance: round(walked) }
+    }
+  } catch (error) {
+    // The requested leg already succeeded; a refused extension is not a fault.
+    try { cancelPathfinder(bot) } catch (_) {}
+    try { options.assertActive?.() } catch (activeError) { throw activeError }
+    return result
+  }
+}
+
+/**
+ * Cells of the local path the pathfinder is currently following.
+ *
+ * The verdict must judge the *actual* next steps, not the straight line to the
+ * checkpoint: a path that bends into a one-block ledge looks open from a
+ * bearing and is a cliff from the corridor. `bot.pathfinder` keeps its node
+ * list in closure scope and exposes no accessor, so the segment runner records
+ * the last `path_update` it received into the sprint state.
+ */
+function sprintLookaheadCells(bot, fallbackTarget, limit, recorded = null) {
+  const cells = []
+  for (const node of Array.isArray(recorded) ? recorded : []) {
+    if (!node || !Number.isFinite(Number(node.x))) continue
+    cells.push({ x: Math.floor(Number(node.x)), y: Math.floor(Number(node.y)), z: Math.floor(Number(node.z)) })
+    if (cells.length >= limit) break
+  }
+  if (!cells.length && fallbackTarget) {
+    const start = bot?.entity?.position
+    if (start) {
+      const dx = Number(fallbackTarget.x) - Number(start.x)
+      const dz = Number(fallbackTarget.z) - Number(start.z)
+      const span = Math.hypot(dx, dz)
+      if (span > 0.5) {
+        const stepX = dx / span
+        const stepZ = dz / span
+        for (let step = 1; step <= limit; step++) {
+          cells.push({
+            x: Math.floor(Number(start.x) + stepX * step),
+            y: Math.floor(Number(start.y)),
+            z: Math.floor(Number(start.z) + stepZ * step)
+          })
+        }
+      }
+    }
+  }
+  return cells
+}
+
+/**
+ * Decide and apply sprint for the next lookahead window.
+ *
+ * Rate-limited by `policy.intervalMilliseconds` because each verdict samples
+ * the world, but a refusal is applied immediately - the whole point of the
+ * governor is that releasing sprint cannot wait for the next tick.
+ */
+function governSprint(bot, options, state, checkpoint, goalDistance) {
+  const policy = state.policy || (state.policy = sprintPolicy(options))
+  const now = Date.now()
+  if (now - (state.lastCheck || 0) < policy.intervalMilliseconds && state.lastVerdict) {
+    return state.lastVerdict
+  }
+  state.lastCheck = now
+  const cells = sprintLookaheadCells(bot, checkpoint, policy.lookahead, state.pathCells)
+  const verdict = sprintVerdict(bot, {
+    ...policy,
+    sprintPolicy: policy,
+    cells,
+    goalDistance,
+    roofed: options.sprintRoofed === true
+  })
+  state.lastVerdict = verdict
+  const applied = applySprint(bot, verdict, state)
+  if (applied.changed) {
+    try {
+      options.emit?.({
+        type: 'navigation_sprint_changed',
+        sprint: applied.sprint,
+        reason: applied.reason,
+        position: vectorJson(bot.entity.position),
+        goal_distance: round(goalDistance)
+      })
+    } catch (_) {}
+  }
+  state.sprintSamples = (state.sprintSamples || 0) + 1
+  if (applied.sprint) state.sprintTicks = (state.sprintTicks || 0) + 1
+  return verdict
 }
 
 function isLeafLike(block) {
@@ -794,15 +1154,10 @@ function isSafeStandPosition(bot, point) {
   return standPositionState(bot, point) === 'valid'
 }
 
-function standPositionState(bot, point) {
-  const support = safeBlockAt(bot, { x: point.x, y: point.y - 1, z: point.z })
-  const feet = safeBlockAt(bot, point)
-  const head = safeBlockAt(bot, { x: point.x, y: point.y + 1, z: point.z })
-  if (!support || !feet || !head) return 'unknown'
-  const supportName = String(support.name || '')
-  if (/(?:lava|fire|magma_block|cactus|sweet_berry_bush|powder_snow)/i.test(supportName)) return 'invalid'
-  if (/(?:slab|carpet|snow)/i.test(String(feet.name || '')) && feet.boundingBox !== 'empty' && passable(head)) return 'valid'
-  return support.boundingBox !== 'empty' && passable(feet) && passable(head) ? 'valid' : 'invalid'
+function standPositionState(bot, point, options) {
+  return terrainStandingState(bot, new Vec3(point.x, point.y, point.z).floored(), {
+    awarenessAt: options?.blockAwareness, isForbidden: options?.isForbidden
+  })
 }
 
 function passable(block) {
@@ -816,6 +1171,55 @@ function safeBlockAt(bot, position) {
       ? position : new Vec3(Number(position.x), Number(position.y), Number(position.z))
     return bot.blockAt(point, false)
   } catch (_) { return null }
+}
+
+function waterAt(block) {
+  return block?.name === 'water' || block?.name === 'bubble_column' || block?.getProperties?.()?.waterlogged === true
+}
+
+function navigationEye(bot) {
+  const {x, y, z} = bot.entity.position
+  return new Vec3(x, y + (bot.entity.eyeHeight || 1.62), z)
+}
+
+function mustSurface(bot, state) {
+  if (!waterAt(safeBlockAt(bot, navigationEye(bot)))) {
+    state.since = null
+    return false
+  }
+  state.since ??= Date.now()
+  return (Number.isFinite(bot.oxygenLevel) && bot.oxygenLevel <= 12) || Date.now() - state.since >= 2000
+}
+
+async function swimToAir(bot, {assertActive, emit, isForbidden}) {
+  emit({type: 'navigation_swim_recovery_started', position: vectorJson(bot.entity.position)})
+  let clearSamples = 0
+  try {
+    for (let tick = 0; tick < 50; tick++) {
+      assertActive()
+      const eye = navigationEye(bot)
+      const current = safeBlockAt(bot, eye)
+      if (current && !waterAt(current)) {
+        if (++clearSamples >= 3) {
+          emit({type: 'navigation_swim_recovery_completed', position: vectorJson(bot.entity.position)})
+          return
+        }
+      } else clearSamples = 0
+      const above = eye.offset(0, .55, 0)
+      const overhead = safeBlockAt(bot, above)
+      if (!overhead || isForbidden?.(above) || !passable(overhead)) {
+        if (clearSamples === 0) break
+        bot.setControlState('jump', false)
+      } else bot.setControlState('jump', true)
+      await sleep(100)
+    }
+    const error = new Error('上浮失败：上方没有可安全抵达的空气')
+    error.code = 'NAVIGATION_SWIM_BLOCKED'
+    emit({type: 'navigation_swim_recovery_failed', position: vectorJson(bot.entity.position)})
+    throw error
+  } finally {
+    bot.setControlState('jump', false)
+  }
 }
 
 function runPathfinderSegment(bot, goal, options) {
@@ -832,10 +1236,96 @@ function runPathfinderSegment(bot, goal, options) {
   let lastPathReset = null
   let earlyResolve = null
   let incompletePlan = null
+  const sprintState = options.sprintState || { sprinting: false }
+  if (options.sprintPolicy) sprintState.policy = options.sprintPolicy
 
   return new Promise((resolve, reject) => {
-    const onPathUpdate = results => { lastPathUpdate = summarizePathUpdate(bot, results) }
-    const onPathReset = reason => { lastPathReset = String(reason || 'unknown').slice(0, 80) }
+    let jumpOwned = false
+    let climb = null
+    let climbEdges = []
+    const climbOptions = { awarenessAt: options.blockAwareness, isForbidden: options.isForbidden,
+      minimumHealth: options.minimumHealth }
+    const climbHealth = bot.health
+    const onPathUpdate = results => {
+      // Pathfinder 2.4.5 projects empty collision nodes onto the nearest
+      // support (one rung too low in a vine column). Preserve centered rungs.
+      for (const node of Array.isArray(results?.path) ? results.path : []) {
+        if (!node.climbTo) continue
+        Object.assign(node, { x: node.climbTo.x + .5, y: node.climbTo.y, z: node.climbTo.z + .5 })
+      }
+      const edges = describeRouteEdges(bot, results?.path)
+      lastPathUpdate = summarizePathUpdate(bot, results, edges)
+      climbEdges = edges.filter(edge => edge.modes.includes('climb'))
+      if (edges.some(edge => edge.mode !== 'walk')) options.emit?.({ type: 'navigation_route_modes',
+        attempt: options.attempt, edges: edges.filter(edge => edge.mode !== 'walk').slice(0, 24) })
+      sprintState.pathCells = Array.isArray(results?.path) ? results.path.map(node => ({
+        ...floorNode(node), action: Boolean(node.parkour || node.toBreak?.length || node.toPlace?.length || node.toUse?.length)
+      })) : []
+      options.onRoute?.(Array.isArray(results?.path) ? results.path : [])
+    }
+    const onPathReset = reason => {
+      lastPathReset = String(reason || 'unknown').slice(0, 80)
+      if (!climb) climbEdges = []
+      sprintState.pathCells = []
+      options.onRoute?.([])
+    }
+    const onPhysicsTick = () => {
+      if (settled) return
+      if (options.surveyHealthy?.() === false) {
+        stopWith('NAVIGATION_SURVEY_DAMAGE', '探索受到过多伤害，已停止')
+        return
+      }
+      const p = bot.entity.position
+      const cell = floorNode(p)
+      if (!climb && typeof bot.setControlState === 'function') {
+        const first = climbEdges.findIndex(edge => edge.from.x === cell.x && edge.from.z === cell.z
+          && edge.from.y === cell.y)
+        if (first >= 0) {
+          const edge = climbEdges[first]
+          const direction = Math.sign(edge.to.y - edge.from.y)
+          let last = edge.to
+          for (const next of climbEdges.slice(first + 1)) {
+            if (next.from.x !== last.x || next.from.y !== last.y || next.from.z !== last.z
+                || Math.sign(next.to.y - next.from.y) !== direction) break
+            last = next.to
+          }
+          climb = { start: cell, goal: last, direction, since: Date.now() }
+        }
+      }
+      if (climb) {
+        const done = climb.direction > 0 ? p.y >= climb.goal.y : p.y < climb.goal.y + .30
+        if (done) {
+          climbEdges = climbEdges.filter(edge => edge.from.x !== climb.start.x || edge.from.z !== climb.start.z
+            || (edge.from.y - climb.start.y) * climb.direction < 0
+            || (climb.goal.y - edge.to.y) * climb.direction < 0)
+          bot.setControlState('jump', false)
+          jumpOwned = false
+          climb = null
+        } else {
+          if (cell.x !== climb.start.x || cell.z !== climb.start.z
+              || !climbColumn(bot, cell, climbOptions) || Date.now() - climb.since > 2600
+              || (Number.isFinite(climbHealth) && climbHealth - bot.health > 4)) {
+            stopWith('NAVIGATION_CLIMB_STOPPED', '攀爬条件改变或超时，已停止')
+            return
+          }
+          for (const control of ['forward', 'back', 'left', 'right', 'sprint', 'sneak']) bot.setControlState(control, false)
+          bot.setControlState('jump', climb.direction > 0)
+          jumpOwned = true
+          return
+        }
+      }
+      if (!options.explorationMovement || !bot.entity.onGround) return
+      if (!bot.getControlState?.('forward') || bot.getControlState?.('jump')
+          || distanceToGoal(goal, bot.entity.position) < 6) return
+      const cells = straightSprintRun(bot, sprintState.pathCells, options.isForbidden)
+      if (!cells.length || !sprintVerdict(bot, { sprintPolicy: options.sprintPolicy, cells }).sprint) return
+      // Run after the pathfinder's physics listener; otherwise it clears these
+      // flags before Mineflayer can use them on the following tick.
+      bot.setControlState('sprint', true)
+      bot.setControlState('jump', true)
+      jumpOwned = true
+      try { options.emit?.({ type: 'navigation_sprint_jump', position: vectorJson(bot.entity.position) }) } catch (_) {}
+    }
     const onGoalReached = reachedGoal => {
       if (reachedGoal === goal || goalReached(goal, bot.entity.position)) {
         finish(null, { elapsed_ms: Date.now() - startedAt, early_resolve: earlyResolve })
@@ -844,6 +1334,7 @@ function runPathfinderSegment(bot, goal, options) {
     bot.on?.('path_update', onPathUpdate)
     bot.on?.('path_reset', onPathReset)
     bot.on?.('goal_reached', onGoalReached)
+    bot.on?.('physicsTick', onPhysicsTick)
 
     const finish = (error, value) => {
       if (settled) return
@@ -855,6 +1346,16 @@ function runPathfinderSegment(bot, goal, options) {
       bot.removeListener?.('goal_reached', onGoalReached)
       bot.removeListener?.('path_interaction_failed', onInteractionFailed)
       bot.removeListener?.('path_dig_protected', onProtectedDig)
+      bot.removeListener?.('physicsTick', onPhysicsTick)
+      if (jumpOwned) {
+        bot.setControlState('jump', false)
+        bot.setControlState('sprint', false)
+      }
+      sprintState.pathCells = []
+      // Sprint must never survive the segment: the next caller may be a
+      // 1-block hop onto a ledge, and a stale flag would carry the speed over.
+      releaseSprint(bot, sprintState)
+      options.onRoute?.([])
       if (error) reject(error)
       else resolve(value)
     }
@@ -958,6 +1459,10 @@ function runPathfinderSegment(bot, goal, options) {
       }
       const now = Date.now()
       const current = bot.entity.position
+      if (options.mustSurface?.()) {
+        stopWith('NAVIGATION_SURFACE_REQUIRED', '连续潜水，需要先上浮换气')
+        return
+      }
       const serverPhysics = authoritativeServerPhysics(options.getServerAwareness)
       if (serverPhysics?.collision_free === false) {
         stopWith('NAVIGATION_SERVER_COLLISION', '服务端检测到玩家碰撞嵌入', {
@@ -972,8 +1477,35 @@ function runPathfinderSegment(bot, goal, options) {
       }
       const activeInteraction = Boolean(bot.pathfinder.isInteracting?.())
       const activeBlockAction = Boolean(bot.pathfinder.isMining?.() || bot.pathfinder.isBuilding?.())
+      if (!activeInteraction && !activeBlockAction && options.observeProgress) {
+        try {
+          if (options.observeProgress()) {
+            cancelPathfinder(bot)
+            const error = new Error('途中发现可采目标，停下重新观察')
+            error.code = 'NAVIGATION_OBSERVATION_STOP'
+            finish(error)
+            return
+          }
+        } catch (error) {
+          cancelPathfinder(bot)
+          finish(error)
+          return
+        }
+      }
       if (activeBlockAction && blockActionStartedAt == null) blockActionStartedAt = now
       if (!activeBlockAction) blockActionStartedAt = null
+      // Sprint is re-decided on every watchdog tick. A refusal is applied at
+      // once; a grant waits for the next sample, so the cost stays bounded and
+      // the Bot never accelerates into a corner it has already entered.
+      if (options.sprintState) {
+        try {
+          const goalDistance = typeof options.sprintGoalDistance === 'function'
+            ? Number(options.sprintGoalDistance()) : distanceToGoal(goal, current)
+          governSprint(bot, options, sprintState, options.sprintTarget || null, goalDistance)
+        } catch (_) {
+          releaseSprint(bot, sprintState)
+        }
+      }
       const allowedIdle = activeInteraction
         ? options.interactionStallTimeoutMilliseconds
         : activeBlockAction ? options.actionStallTimeoutMilliseconds : options.stallTimeoutMilliseconds
@@ -1007,12 +1539,35 @@ function distanceToGoal(goal, position) {
   return Math.hypot(dx, Number(goal.y) - Number(position.y), dz)
 }
 
-function summarizePathUpdate(bot, results) {
+function describeRouteEdges(bot, path) {
+  if (!Array.isArray(path)) return []
+  let from = floorNode(bot.entity.position)
+  return path.map(node => {
+    const to = floorNode(node)
+    const modes = []
+    if (node.toUse?.length) modes.push('door')
+    if (node.toBreak?.length) modes.push('dig')
+    if (node.toPlace?.length) modes.push('scaffold')
+    if (node.routeMode === 'climb') modes.push('climb')
+    if (node.parkour) modes.push('parkour')
+    if (waterAt(safeBlockAt(bot, to))) modes.push('swim')
+    if (!modes.length) modes.push('walk')
+    const edge = { from: node.climbFrom || from, to: node.climbTo || to, mode: modes[0], modes, cost: finiteOrNull(node.cost),
+      break_count: node.toBreak?.length || 0, place_count: node.toPlace?.length || 0,
+      drop_height: Math.max(0, from.y - to.y) }
+    from = to
+    return edge
+  })
+}
+
+function summarizePathUpdate(bot, results, edges = describeRouteEdges(bot, results?.path)) {
   const path = Array.isArray(results?.path) ? results.path : []
+  const routeModes = [...new Set(edges.flatMap(edge => edge.modes))]
   const action = path.find(node => node?.toBreak?.length || node?.toPlace?.length || node?.toUse?.length)
   return {
     status: String(results?.status || 'unknown').slice(0, 40),
     path_length: path.length,
+    route_modes: routeModes,
     visited_nodes: finiteOrNull(results?.visitedNodes),
     generated_nodes: finiteOrNull(results?.generatedNodes),
     first_action: action ? {
@@ -1078,14 +1633,34 @@ function cancelPathfinder(bot) {
   try { bot.clearControlStates?.() } catch (_) {}
 }
 
-function navigationResult(target, actual, tolerance, attempts, startedAt) {
+function navigationResult(target, actual, tolerance, attempts, startedAt, sprintStats = null) {
   return {
     target: vectorJson(target),
     actual: vectorJson(actual),
     remaining_distance: round(spatialDistance(actual, target)),
     tolerance,
     path_segments: attempts,
-    elapsed_ms: Date.now() - startedAt
+    elapsed_ms: Date.now() - startedAt,
+    ...(sprintStats ? { sprint: sprintStats } : {})
+  }
+}
+
+/**
+ * Sprint telemetry for one navigation call.
+ *
+ * The task receipt needs the ratio, not just the flag, so a round can be
+ * compared against the 4.32 / 5.61 blocks-per-second physics baseline in the
+ * progress journal.
+ */
+function sprintStats(state, startedAt) {
+  const samples = Number(state?.sprintSamples) || 0
+  const sprinted = Number(state?.sprintTicks) || 0
+  return {
+    samples,
+    sprint_samples: sprinted,
+    sprint_ratio: samples > 0 ? round(sprinted / samples) : 0,
+    elapsed_ms: Date.now() - startedAt,
+    last_reason: String(state?.lastVerdict?.reason || '')
   }
 }
 
@@ -1115,6 +1690,12 @@ function safeMessage(error) {
 module.exports = {
   applyPathfinderCollisionCompatibility,
   defaultTimeoutMilliseconds,
+  effectiveTimeoutMilliseconds,
+  extendExplorationLeg,
+  extendedExploreTarget,
+  governSprint,
+  sprintLookaheadCells,
+  sprintStats,
   floorNode,
   goalReached,
   horizontalDistance,

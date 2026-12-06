@@ -18,6 +18,35 @@ public final class MineAstrPayloads {
         return new CustomPacketPayload.Type<>(ResourceLocation.fromNamespaceAndPath(MineAstr.MODID, path));
     }
 
+    public record BaritoneCommand(String taskId, String action, int x, int y, int z,
+                                  int tolerance, String dimension, int seconds, String expectedBlock) implements CustomPacketPayload {
+        public static final CustomPacketPayload.Type<BaritoneCommand> TYPE = MineAstrPayloads.type("baritone_command");
+        public static final StreamCodec<RegistryFriendlyByteBuf, BaritoneCommand> CODEC =
+                StreamCodec.ofMember(BaritoneCommand::write, BaritoneCommand::read);
+        private static BaritoneCommand read(RegistryFriendlyByteBuf b) {
+            return new BaritoneCommand(b.readUtf(96), b.readUtf(16), b.readInt(), b.readInt(), b.readInt(),
+                    b.readVarInt(), b.readUtf(80), b.readVarInt(), b.readUtf(128));
+        }
+        private void write(RegistryFriendlyByteBuf b) {
+            b.writeUtf(taskId, 96); b.writeUtf(action, 16); b.writeInt(x); b.writeInt(y); b.writeInt(z);
+            b.writeVarInt(tolerance); b.writeUtf(dimension, 80); b.writeVarInt(seconds); b.writeUtf(expectedBlock, 128);
+        }
+        @Override public CustomPacketPayload.Type<? extends CustomPacketPayload> type() { return TYPE; }
+    }
+
+    public record BaritoneReport(String taskId, String state, String message) implements CustomPacketPayload {
+        public static final CustomPacketPayload.Type<BaritoneReport> TYPE = MineAstrPayloads.type("baritone_report");
+        public static final StreamCodec<RegistryFriendlyByteBuf, BaritoneReport> CODEC =
+                StreamCodec.ofMember(BaritoneReport::write, BaritoneReport::read);
+        private static BaritoneReport read(RegistryFriendlyByteBuf b) {
+            return new BaritoneReport(b.readUtf(96), b.readUtf(16), b.readUtf(256));
+        }
+        private void write(RegistryFriendlyByteBuf b) {
+            b.writeUtf(taskId, 96); b.writeUtf(state, 16); b.writeUtf(message, 256);
+        }
+        @Override public CustomPacketPayload.Type<? extends CustomPacketPayload> type() { return TYPE; }
+    }
+
     public record ClientHello(String modVersion, boolean screenshotSupported) implements CustomPacketPayload {
         public static final CustomPacketPayload.Type<ClientHello> TYPE = MineAstrPayloads.type("client_hello");
         public static final StreamCodec<RegistryFriendlyByteBuf, ClientHello> CODEC =

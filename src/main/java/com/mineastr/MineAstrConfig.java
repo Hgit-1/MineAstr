@@ -160,6 +160,10 @@ public final class MineAstrConfig {
                     "Agent 使用独立 Node 子进程；缺少兼容 Node 时会安全禁用，不影响其他功能。")
             .define("enableAgent", false);
 
+    public static final ModConfigSpec.BooleanValue ENABLE_SINGLEPLAYER_SURVIVAL = BUILDER
+            .comment("启用私有单人存档中的生存编排实验；需要同时启用本地世界桥接。")
+            .define(MineAstrSurvival.FLAG, false);
+
     public static final ModConfigSpec.ConfigValue<String> AGENT_NODE_EXECUTABLE = BUILDER
             .comment("Node 可执行文件路径；留空或 node 表示从 PATH 查找。要求 Node.js 22 或更高版本。")
             .define("agentNodeExecutable", "node", MineAstrConfig::isNonBlankString);
@@ -366,6 +370,13 @@ public final class MineAstrConfig {
     public static final ModConfigSpec.ConfigValue<List<? extends String>> AGENT_FORBIDDEN_REGIONS = BUILDER
             .comment("Agent 禁止进入或改变的区域，格式 dimension,minX,minY,minZ,maxX,maxY,maxZ。")
             .defineListAllowEmpty("agentForbiddenRegions", List.of(), MineAstrConfig::isNonBlankString);
+
+    public static final ModConfigSpec.BooleanValue AGENT_RICH_OBSERVATION_ENABLED = BUILDER
+            .comment(
+                    "是否向 Agent 推送高带宽观察数据（方块变化与附近实体摘要）。默认关闭。",
+                    "关闭时只有一次布尔判断，行为与旧版本完全一致；开启后 Agent 才能使用 MINEASTR_RICH_OBSERVATION。",
+                    "推送只包含 Agent 周围 16 格内公开的方块与实体状态，不包含容器内容、NBT 或玩家私聊。")
+            .define("agentRichObservationEnabled", false);
 
     public static final ModConfigSpec.ConfigValue<String> AGENT_CLIENT_INSTANCE_PATH = BUILDER
             .comment("独立、客户端可用的 NeoForge 实例目录；留空表示禁用临时 with-mod 渲染。")

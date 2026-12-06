@@ -17,6 +17,9 @@ import net.neoforged.neoforge.event.entity.player.PlayerEvent;
 import net.neoforged.neoforge.event.entity.player.PlayerInteractEvent;
 import net.neoforged.neoforge.event.entity.player.AdvancementEvent;
 import net.neoforged.neoforge.event.entity.living.LivingDeathEvent;
+import net.neoforged.neoforge.event.entity.living.LivingDamageEvent;
+import net.minecraft.server.level.ServerPlayer;
+import net.minecraft.world.entity.boss.enderdragon.EnderDragon;
 import net.neoforged.neoforge.event.level.BlockEvent;
 import net.neoforged.neoforge.event.server.ServerStartedEvent;
 import net.neoforged.neoforge.event.server.ServerStoppingEvent;
@@ -37,6 +40,7 @@ public final class MineAstr {
         this.bridge = new MineAstrBridge();
         activeBridge = this.bridge;
         NeoForge.EVENT_BUS.register(this);
+        NeoForge.EVENT_BUS.register(new com.mineastr.record.HumanRecording());
         modEventBus.addListener(MineAstrNetwork::register);
         modContainer.registerConfig(ModConfig.Type.COMMON, MineAstrConfig.SPEC);
         if (FMLEnvironment.dist == Dist.CLIENT) {
@@ -117,10 +121,21 @@ public final class MineAstr {
         }
     }
 
+    @SubscribeEvent
+    public void onSurvivalDimension(PlayerEvent.PlayerChangedDimensionEvent event) {
+        if (event.getEntity() instanceof ServerPlayer player) bridge.survivalDimension(player, event.getFrom(), event.getTo());
+    }
+
+    @SubscribeEvent
+    public void onSurvivalRespawn(PlayerEvent.PlayerRespawnEvent event) {
+        if (event.getEntity() instanceof ServerPlayer player) bridge.survivalRespawn(player, event.isEndConquered());
+    }
+
     @SubscribeEvent(priority = EventPriority.LOWEST)
     public void onPlayerDeath(LivingDeathEvent event) {
         if (!event.isCanceled()
                 && event.getEntity() instanceof net.minecraft.server.level.ServerPlayer player) {
+            bridge.survivalDeath(player);
             bridge.forwardPlayerDeath(player, event.getSource().getLocalizedDeathMessage(player));
         }
     }
@@ -132,10 +147,33 @@ public final class MineAstr {
         }
     }
 
+    @SubscribeEvent(priority = EventPriority.LOWEST)
+    public void onPickupAttempt(net.neoforged.neoforge.event.entity.player.ItemEntityPickupEvent.Pre event) {
+        if (event.getPlayer() instanceof ServerPlayer player && !bridge.permitBaritonePickup(player, event.getItemEntity()))
+            event.setCanPickup(net.neoforged.neoforge.common.util.TriState.FALSE);
+    }
+
     @SubscribeEvent
+    public void onPickupCompleted(net.neoforged.neoforge.event.entity.player.ItemEntityPickupEvent.Post event) {
+        if (event.getPlayer() instanceof ServerPlayer player)
+            bridge.recordBaritonePickup(player, event.getItemEntity(), event.getOriginalStack(), event.getCurrentStack());
+    }
+
+    @SubscribeEvent(priority = EventPriority.LOWEST)
     public void onBlockBroken(BlockEvent.BreakEvent event) {
+        if (event.isCanceled()) return;
+        if (event.getPlayer() instanceof ServerPlayer player
+                && !bridge.permitBaritoneBreak(player, event.getPos(), event.getState())) {
+            event.setCanceled(true);
+            return;
+        }
         if (event.getLevel() instanceof net.minecraft.server.level.ServerLevel level) {
             bridge.invalidateAgentNavigationStructure(level.dimension().location().toString(), event.getPos());
+            // The post-break state is known here: the block is about to become air.
+            // Recording it now is what lets the Agent see a mined ore immediately
+            // instead of waiting for its next raycast sweep.
+            bridge.recordObservationBlockChange(level, event.getPos(), event.getState(),
+                    net.minecraft.world.level.block.Blocks.AIR.defaultBlockState(), "block_break");
             if (event.getPlayer() instanceof net.minecraft.server.level.ServerPlayer player) {
                 bridge.recordLearningBlockChange(player, "block_break", level, event.getPos(), event.getState());
             }
@@ -146,6 +184,8 @@ public final class MineAstr {
     public void onBlockPlaced(BlockEvent.EntityPlaceEvent event) {
         if (event.getLevel() instanceof net.minecraft.server.level.ServerLevel level) {
             bridge.invalidateAgentNavigationStructure(level.dimension().location().toString(), event.getPos());
+            bridge.recordObservationBlockChange(level, event.getPos(),
+                    level.getBlockState(event.getPos()), event.getPlacedBlock(), "block_place");
             if (event.getEntity() instanceof net.minecraft.server.level.ServerPlayer player) {
                 bridge.recordLearningBlockChange(player, "block_place", level, event.getPos(), event.getPlacedBlock());
             }

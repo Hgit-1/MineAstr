@@ -68,8 +68,35 @@ public final class MineAstrBridge implements WebSocket.Listener {
     private final java.util.Set<UUID> humanAgentPlayers = ConcurrentHashMap.newKeySet();
     private final MineAstrKnowledgeSnapshot knowledgeSnapshot = new MineAstrKnowledgeSnapshot();
     private final MineAstrAgentManager agentManager = new MineAstrAgentManager();
+    private final MineAstrLocalAgentServer localAgent = new MineAstrLocalAgentServer();
+    private final MineAstrSurvival survival = new MineAstrSurvival(agentManager, localAgent::active);
+    {
+        agentManager.setSurvivalCraft(survival::craft);
+        agentManager.setSurvivalPlace(survival::placeStation);
+        agentManager.setSurvivalStations(survival);
+    }
+
+    public void survivalPortal(ServerPlayer player, net.minecraft.server.level.ServerLevel source, BlockPos pos,
+            net.minecraft.world.level.portal.DimensionTransition result, boolean end) {
+        survival.portal(player, source, pos, result, end);
+    }
+
+    public void survivalCredits(ServerPlayer player, net.minecraft.server.level.ServerLevel level, BlockPos pos) {
+        survival.credits(player, level, pos);
+    }
+    public void survivalDeath(ServerPlayer player) { survival.died(player); }
+    public void survivalRespawn(ServerPlayer player, boolean conqueredEnd) { survival.respawn(player, conqueredEnd); }
+    public void survivalDimension(ServerPlayer player, net.minecraft.resources.ResourceKey<net.minecraft.world.level.Level> from,
+            net.minecraft.resources.ResourceKey<net.minecraft.world.level.Level> to) { survival.dimension(player, from, to); }
+    public void survivalDragonLethal(net.minecraft.world.entity.boss.enderdragon.EnderDragon dragon, ServerPlayer attacker) {
+        survival.dragonDamage(dragon, attacker);
+    }
+    public void survivalDragonKilled(net.minecraft.world.entity.boss.enderdragon.EnderDragon dragon) { survival.dragonKilled(dragon); }
     private final MineAstrRoadNetworkSnapshot roadNetworkSnapshot = new MineAstrRoadNetworkSnapshot();
     private final MineAstrWorldMind worldMind = new MineAstrWorldMind();
+    // Batches block/entity state for the Agent's rich observation endpoint. The
+    // stream is a no-op unless agentRichObservationEnabled is set.
+    private final MineAstrObservationStream observationStream = new MineAstrObservationStream();
 
     private volatile MineAstrActivityData activityData;
     private volatile long nextActivitySampleMs;
@@ -101,7 +128,16 @@ public final class MineAstrBridge implements WebSocket.Listener {
         syncAgentHumanPlayers();
         roadNetworkSnapshot.start(server);
         worldMind.start(server);
-        agentManager.start(server);
+        observationStream.reset();
+        MineAstrLocalAgentServer.Endpoint endpoint = null;
+        if (!server.isDedicatedServer() && MineAstrConfig.ENABLE_SINGLEPLAYER_SURVIVAL.getAsBoolean()) {
+            try {
+                endpoint = localAgent.start(server);
+            } catch (java.io.IOException | RuntimeException error) {
+                MineAstr.LOGGER.warn("MineAstr 单人生存入口未能启动：{}", safeErrorMessage(error));
+            }
+        }
+        agentManager.start(server, endpoint);
         activityData = MineAstrActivityData.get(server);
         nextActivitySampleMs = 0;
         nextEnvironmentSampleMs = 0;
@@ -116,11 +152,14 @@ public final class MineAstrBridge implements WebSocket.Listener {
         connectionGeneration.incrementAndGet();
         connecting.set(false);
         cancelReconnect();
+        observationStream.stop();
         clearScreenshotState("Minecraft 服务器正在停止。");
         knowledgeSnapshot.close();
         roadNetworkSnapshot.close();
         worldMind.close();
         agentManager.close();
+        localAgent.close();
+        survival.clear();
         humanAgentPlayers.clear();
         activityData = null;
         WebSocket socket = webSocket.getAndSet(null);
@@ -306,6 +345,23 @@ public final class MineAstrBridge implements WebSocket.Listener {
         sendJson(socket, payload);
     }
 
+    boolean permitBaritoneBreak(ServerPlayer player, BlockPos pos, net.minecraft.world.level.block.state.BlockState state) {
+        return agentManager.permitBaritoneBreak(player, pos, state);
+    }
+
+    boolean permitBaritonePickup(ServerPlayer player, net.minecraft.world.entity.item.ItemEntity entity) {
+        return agentManager.permitBaritonePickup(player, entity);
+    }
+
+    void recordBaritonePickup(ServerPlayer player, net.minecraft.world.entity.item.ItemEntity entity,
+            net.minecraft.world.item.ItemStack original, net.minecraft.world.item.ItemStack remaining) {
+        agentManager.recordBaritonePickup(player, entity, original, remaining);
+    }
+
+    void baritoneReport(ServerPlayer player, MineAstrPayloads.BaritoneReport report) {
+        agentManager.baritoneReport(player, report);
+    }
+
     public void registerClientCapability(ServerPlayer player, boolean screenshotSupported, String clientModVersion) {
         if (!screenshotSupported) {
             clientCapabilities.remove(player.getUUID());
@@ -342,8 +398,18 @@ public final class MineAstrBridge implements WebSocket.Listener {
         persistent.putString(key, version);
     }
 
+    public synchronized void closePrivateAgent() {
+        if (!localAgent.active()) return;
+        localAgent.close();
+        agentManager.close();
+        var current = server;
+        if (current != null) current.execute(survival::clear);
+    }
+
     public void tickActivity(MinecraftServer currentServer) {
+        survival.tick(currentServer, isConnected());
         agentManager.tickServerAwareness(currentServer);
+        observationStream.tick(currentServer, playerName -> agentManager.isAgentUsername(playerName));
         roadNetworkSnapshot.tick(currentServer);
         worldMind.tick(currentServer);
         MineAstrActivityData data = activityData;
@@ -427,6 +493,27 @@ public final class MineAstrBridge implements WebSocket.Listener {
         if (!isAgentPlayer(player)) worldMind.recordBlockChange(player, eventType, level, position, state);
     }
 
+    /**
+     * Records a block transition for the Agent's rich observation stream. This
+     * runs for every player's edits, not just the Agent's, because the Agent has
+     * to see a drop appear or a wall vanish regardless of who caused it.
+     */
+    public void recordObservationBlockChange(ServerLevel level, BlockPos position,
+                                             net.minecraft.world.level.block.state.BlockState previous,
+                                             net.minecraft.world.level.block.state.BlockState current,
+                                             String change) {
+        observationStream.recordBlockChange(level, position, previous, current, change);
+    }
+
+    public JsonObject observationStreamStatus() {
+        return observationStream.status();
+    }
+
+    /** Flushes the batched observation stream to the Agent control plane. */
+    void pushObservation(JsonObject payload) {
+        agentManager.pushObservation(payload);
+    }
+
     private void connectNow() {
         if (server == null || stopping || !MineAstrConfig.ENABLED.getAsBoolean() || isConnected() || !connecting.compareAndSet(false, true)) {
             return;
@@ -497,7 +584,8 @@ public final class MineAstrBridge implements WebSocket.Listener {
         capabilities.add("screenshot");
         capabilities.add("server_events");
         capabilities.add("agent_status");
-        if (MineAstrConfig.ENABLE_AGENT.getAsBoolean()) {
+        if (!server.isDedicatedServer()) capabilities.add("survival_session");
+        if (agentManager.enabled()) {
             capabilities.add("agent_task");
             capabilities.add("agent_cancel");
             capabilities.add("agent_observe");
@@ -671,6 +759,8 @@ public final class MineAstrBridge implements WebSocket.Listener {
         currentServer.execute(() -> {
             try {
                 switch (query) {
+                    case "survival_session", "survival_start", "survival_stop", "survival_evidence", "survival_validate",
+                            "survival_record_start", "survival_record_stop" -> handleSurvivalQuery(socket, messageId, query, payload, currentServer);
                     case "status" -> sendQueryResult(socket, messageId, query, buildStatusData(currentServer));
                     case "players" -> sendQueryResult(socket, messageId, query, buildPlayersData(currentServer));
                     case "player_state" -> handlePlayerStateQuery(socket, messageId, payload, currentServer);
@@ -722,6 +812,23 @@ public final class MineAstrBridge implements WebSocket.Listener {
         return agentManager.status();
     }
 
+    private void handleSurvivalQuery(WebSocket socket, String messageId, String query, JsonObject body, MinecraftServer current) {
+        if (socket != webSocket.get() || current != server || stopping) {
+            throw new IllegalStateException("生存任务连接已更换");
+        }
+        JsonObject result = switch (query) {
+            case "survival_session" -> survival.session(current);
+            case "survival_start" -> survival.start(current, body);
+            case "survival_stop" -> survival.stop(current, body);
+            case "survival_evidence" -> survival.evidence(current, body);
+            case "survival_record_start" -> survival.startRecording(current, body);
+            case "survival_record_stop" -> survival.stopRecording(current, body);
+            case "survival_validate" -> survival.validatePlan(current, body);
+            default -> throw new IllegalArgumentException("未知生存任务请求");
+        };
+        sendQueryResult(socket, messageId, query, result);
+    }
+
     private void handleAgentQuery(
             WebSocket socket,
             String messageId,
@@ -745,11 +852,19 @@ public final class MineAstrBridge implements WebSocket.Listener {
                 sendQueryResult(socket, messageId, query, local);
             });
             return;
-        } else if (!MineAstrConfig.ENABLE_AGENT.getAsBoolean()) {
-            sendQueryError(socket, messageId, query, "服务端 Agent 已禁用；请由服主设置 enableAgent=true。" );
+        } else if (!agentManager.enabled()) {
+            sendQueryError(socket, messageId, query, "服务端 Agent 已禁用。");
             return;
         }
         JsonObject body = payload.deepCopy();
+        body.remove("survival_task");
+        if ("/task".equals(endpoint) && body.has("survival_run_id")) {
+            var current = server;
+            if (current == null || socket != webSocket.get()) throw new IllegalStateException("运行连接不可用");
+            survival.authorize(current, body);
+        } else if (survival.owns() && ("/task".equals(endpoint) || "/cancel".equals(endpoint))) {
+            throw new IllegalStateException("生存运行正在独占 Agent，请在运行面板控制");
+        }
         body.remove("type");
         body.remove("query");
         body.remove("message_id");
@@ -757,7 +872,15 @@ public final class MineAstrBridge implements WebSocket.Listener {
         agentManager.request(endpoint, body, timeout).whenComplete((result, throwable) -> {
             if (throwable != null) {
                 Throwable cause = throwable.getCause() == null ? throwable : throwable.getCause();
-                sendQueryError(socket, messageId, query, safeErrorMessage(cause));
+                if ("/task".equals(endpoint) && body.has("survival_task")) {
+                    // The runtime request can time out after accepting an action. The
+                    // scheduler must reconcile this ID before issuing another action.
+                    var unknown = new JsonObject();
+                    unknown.addProperty("outcome", "unknown");
+                    sendQueryResult(socket, messageId, query, unknown);
+                } else {
+                    sendQueryError(socket, messageId, query, safeErrorMessage(cause));
+                }
             } else {
                 sendQueryResult(socket, messageId, query, result);
             }
@@ -1069,6 +1192,7 @@ public final class MineAstrBridge implements WebSocket.Listener {
         data.addProperty("max_players", playerList.getMaxPlayers());
         data.addProperty("uptime_ms", Math.max(0L, System.currentTimeMillis() - startedAtMs));
         data.add("agent", agentManager.status());
+        data.add("rich_observation", observationStreamStatus());
         data.add("roadweaver_navigation", roadNetworkSnapshot.status());
         BlockPos spawn = currentServer.overworld().getSharedSpawnPos();
         JsonObject spawnData = new JsonObject();
@@ -1224,19 +1348,29 @@ public final class MineAstrBridge implements WebSocket.Listener {
         return payload;
     }
 
+    private final Object outboundLock = new Object();
+    private WebSocket outboundSocket;
+    private CompletableFuture<WebSocket> outboundTail;
+
     private void sendJson(WebSocket socket, JsonObject payload) {
-        if (socket == null || socket.isOutputClosed()) {
-            return;
+        if (socket == null || socket.isOutputClosed()) return;
+        String text = GSON.toJson(payload);
+        CompletableFuture<WebSocket> sent;
+        synchronized (outboundLock) {
+            if (webSocket.get() != socket) return;
+            boolean newQueue = outboundSocket != socket || outboundTail == null;
+            CompletableFuture<WebSocket> previous = newQueue ? CompletableFuture.completedFuture(socket) : outboundTail;
+            outboundSocket = socket;
+            sent = previous.thenCompose(ignored -> socket.sendText(text, true));
+            outboundTail = sent;
         }
-        try {
-            socket.sendText(GSON.toJson(payload), true).whenComplete((ignored, throwable) -> {
-                if (throwable != null) {
-                    handleSendFailure(socket, throwable);
-                }
-            });
-        } catch (RuntimeException exc) {
-            handleSendFailure(socket, exc);
-        }
+        sent.whenComplete((ignored, failure) -> {
+            synchronized (outboundLock) {
+                if (outboundTail != sent) return;
+                if (failure == null) outboundTail = null;
+            }
+            if (failure != null && webSocket.get() == socket) handleSendFailure(socket, failure);
+        });
     }
 
     private ScheduledFuture<?> scheduleScreenshotTimeout(String requestId) {

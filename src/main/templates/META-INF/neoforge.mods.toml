@@ -21,6 +21,9 @@ MineAstr 将 Minecraft 服务器聊天接入 AstrBot，让游戏内对话表现�
 本 Mod 支持 NeoForge 独立服务端无 GUI 运行；未安装客户端 Mod 的玩家仍可加入服务器，只是不提供截图等客户端附加能力。
 '''
 
+[[mixins]]
+config="mineastr.mixins.json"
+
 [[dependencies.${mod_id}]]
     modId="neoforge"
     type="required"

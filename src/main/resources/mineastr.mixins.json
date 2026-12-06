@@ -1,0 +1,9 @@
+{
+  "required": true,
+  "minVersion": "0.8",
+  "package": "com.mineastr.mixin",
+  "compatibilityLevel": "JAVA_21",
+  "mixins": ["ServerConnectionListenerAccessor", "SurvivalPortalMixin", "SurvivalCreditsMixin", "SurvivalDragonFightMixin", "SurvivalDragonDamageMixin"],
+  "client": ["client.IntegratedServerMixin"],
+  "injectors": {"defaultRequire": 1}
+}

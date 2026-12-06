@@ -34,6 +34,16 @@ MineAstr 是一个 NeoForge 1.21.1 双端 Mod，用于把 Minecraft 聊天桥接
 
 NeoForge 的 Mod 列表只读取 `logoFile` 作为图标，并没有单独的“封面图”元数据字段。本仓库提供 `cover.png` 作为发布页/README 封面，同时也把同一张图打包到资源目录 `assets/mineastr/textures/gui/cover.png`。
 
+## 单人生存录制（本地开发测试）
+
+- 测采集与合成时，可以在原版新建世界界面选「简单」，并在游戏规则中关闭「推进一天中的时间」。地形保持默认、种子留空、奖励箱和指令关闭；战斗验收另测。不要把测试设置用作正式世界默认值。
+- 通过 `MINEASTR_LOCAL_RECORDING_CAMERA=AstrBot` 启动开发客户端以显示 Bot 第一人称。设置 `MINEASTR_RECORD_NAV_TRACE` 为一个新的绝对路径，记录 Bot 的实际位置和寻路器当时输出的路线；该记录不会反馈给规划器。
+- 录制第一帧的 Unix 毫秒时间（X11 使用 FFmpeg `x11grab` 原始首帧时间戳），再运行下列命令。需要 FFmpeg、FFprobe 和支持中文的字体。叠加层展示黄线规划路线、绿线实际轨迹和当前高度；不改录制速度，不填补缺失路线，也不覆盖原视频。
+
+```bash
+python tools/render_navigation_overlay.py original.mp4 navigation.jsonl with-navigation.mp4 --start-ms "$CAPTURE_START_MS"
+```
+
 ## 构建
 
 请安装 JDK 21，然后运行：
@@ -43,6 +53,10 @@ NeoForge 的 Mod 列表只读取 `logoFile` 作为图标，并没有单独的“
 ```
 
 构建产物位于 `build/libs/`。
+
+## 本地开发实时画面
+
+在 Linux 上用 `./gradlew runClient` 启动客户端（也可以通过 `xvfb-run` 启动），然后在同一工作树运行 `python3 tools/live_view.py`，打开 <http://127.0.0.1:8931/>。需要 Python 3.10+、FFmpeg（支持 `x11grab`）、`xwininfo` 和 `xprop`。预览服务仅监听本机，只抓取当前工作树的开发客户端窗口；客户端重启后，页面会自动重新连接。它不提供后台 AI 玩家的第一人称画面，也不改变 Mod 的玩家截图授权设置。
 
 ## 安装与运行
 

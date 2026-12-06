@@ -458,29 +458,42 @@ public final class MineAstrTools {
         if (featureCategory(blockId) != null) {
             return true;
         }
-        String[] constructedMarkers = {
-                "planks", "bricks", "brick_", "concrete", "terracotta", "wool", "carpet", "tiles",
-                "polished", "chiseled", "cut_", "smooth_", "quartz", "prismarine", "purpur",
-                "copper", "bookshelf", "decorated_pot", "banner", "painting"
+        // An ore is never a built material even when its name embeds one: the
+        // "copper" marker below classified copper_ore as construction, which
+        // inflated the structure score of natural rock next to an ore vein
+        // (round 52 stopped at y=49 with copper_ore in the face).
+        if (path.endsWith("_ore") || path.startsWith("raw_") || path.contains("_ore_")) {
+            return false;
+        }
+        // Player-worked variants are decided first: polished_andesite and
+        // chiseled_stone_bricks embed a natural word but are built materials.
+        String[] workedMarkers = {
+                "polished", "chiseled", "cut_", "smooth_", "bricks", "brick_", "tiles",
+                "planks", "concrete", "terracotta", "wool", "carpet", "quartz",
+                "prismarine", "purpur", "bookshelf", "decorated_pot", "banner", "painting",
+                // Copper blocks, grates, bulbs and doors are built materials. This
+                // comes AFTER the ore guard above, so copper_ore / raw_copper stay
+                // natural while copper_block stays constructed.
+                "copper"
         };
-        for (String marker : constructedMarkers) {
-            if (path.contains(marker)) {
-                return true;
-            }
+        for (String marker : workedMarkers) {
+            if (path.contains(marker)) return true;
         }
         String[] naturalMarkers = {
                 "air", "stone", "deepslate", "dirt", "grass", "podzol", "mycelium", "sand", "gravel",
+                "andesite", "diorite", "granite", "dacite", "rhyolite",
                 "ore", "raw_", "bedrock", "water", "lava", "snow", "ice", "clay", "mud", "moss",
                 "netherrack", "soul_sand", "soul_soil", "basalt", "blackstone", "end_stone", "obsidian",
                 "log", "wood", "leaves", "sapling", "vine", "flower", "mushroom", "cactus", "bamboo",
                 "kelp", "seagrass", "coral", "dripstone", "amethyst", "sculk", "tuff", "calcite"
         };
         for (String marker : naturalMarkers) {
-            if (path.contains(marker)) {
-                return false;
-            }
+            if (path.contains(marker)) return false;
         }
-        return true;
+        // Unnamed natural rock still has to be cuttable, otherwise a descent
+        // stops on an ordinary block (rounds 52-53: structure:stone at y=50).
+        // Only modded machinery/containers are treated as construction here.
+        return path.matches(".*(?:machine|controller|storage|drive|terminal|interface|chest|tank|block_entity).*");
     }
 
     private static boolean containsAny(String value, String... markers) {

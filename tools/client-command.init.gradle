@@ -1,0 +1,40 @@
+// Prints the exact java command `runClient` would execute, as one JSON line.
+//
+// `./gradlew runClient --args "..."` cannot be used to pass quick-play flags:
+// moddev's RunGameTask puts the value where the main class belongs, and the JVM
+// fails with "Could not find main class ... Given main class: --quickPlay...".
+// Instead of patching build.gradle (shared with other workstreams), this init
+// script only *reads* the configured task and prints mainClass / classpath /
+// jvmArgs / args, so tools/launch_client.py can start the same JVM itself.
+//
+//   ./gradlew -I tools/client-command.init.gradle mineastrPrintClientCommand
+//
+// The task has no build side effects beyond what runClient already declares.
+
+gradle.projectsEvaluated {
+    def project = gradle.rootProject
+    project.tasks.register('mineastrPrintClientCommand') {
+        description = 'Print the runClient java command as JSON (read-only).'
+        group = 'mineastr'
+        dependsOn project.tasks.named('runClient').map { it.dependsOn }
+        dependsOn 'prepareClientRun'
+        dependsOn 'classes'
+        doLast {
+            def run = project.tasks.named('runClient').get()
+            def json = new groovy.json.JsonBuilder([
+                    javaExecutable: javaExecutablePath(project),
+                    mainClass     : run.mainClass.get(),
+                    classpath     : run.classpath.files.collect { it.absolutePath },
+                    jvmArgs       : run.jvmArgs ?: [],
+                    args          : run.args ?: [],
+                    workingDir    : run.workingDir.absolutePath,
+            ])
+            println 'MINEASTR_CLIENT_COMMAND ' + json.toString()
+        }
+    }
+}
+
+static String javaExecutablePath(project) {
+    def javaHome = project.extensions.findByName('javaToolchains')
+    return System.getProperty('java.home') + '/bin/java'
+}

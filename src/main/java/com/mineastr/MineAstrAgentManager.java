@@ -106,9 +106,13 @@ public final class MineAstrAgentManager implements AutoCloseable {
     private volatile List<String> humanPlayerNames = List.of();
     private final ArrayDeque<JsonObject> socialEvents = new ArrayDeque<>();
     private final ArrayDeque<JsonObject> authorityOperations = new ArrayDeque<>();
+    private record FarmScope(JsonArray regions, long expiresAt) {}
+    private final Map<String, FarmScope> farmScopes = new HashMap<>();
     private long socialEventSequence;
 
     private volatile MinecraftServer server;
+    private volatile MineAstrBaritoneBackend baritoneBackend;
+    private volatile boolean baritoneSelected;
     private volatile Process process;
     private volatile String token = "";
     private volatile String nodeVersion = "";
@@ -125,6 +129,12 @@ public final class MineAstrAgentManager implements AutoCloseable {
     private volatile long lastServerUnembedAtMs;
     private volatile boolean stopping;
     private volatile int neoForgeComponentCount;
+    private volatile boolean localCompanionMode;
+    private final java.util.concurrent.atomic.AtomicBoolean observationInFlight =
+            new java.util.concurrent.atomic.AtomicBoolean();
+    private volatile String minecraftHost = "127.0.0.1";
+    private volatile int minecraftPort = 25565;
+    private volatile String localFocusPlayer = "";
 
     private static ExecutorService newIoExecutor() {
         return Executors.newCachedThreadPool(runnable -> {
@@ -135,6 +145,12 @@ public final class MineAstrAgentManager implements AutoCloseable {
     }
 
     public synchronized void start(MinecraftServer currentServer) {
+        start(currentServer, null);
+    }
+
+    public synchronized void start(
+            MinecraftServer currentServer,
+            MineAstrLocalAgentServer.Endpoint localEndpoint) {
         this.server = currentServer;
         this.stopping = false;
         this.lastError = "";
@@ -145,17 +161,37 @@ public final class MineAstrAgentManager implements AutoCloseable {
         synchronized (this) {
             socialEvents.clear();
             authorityOperations.clear();
+            farmScopes.clear();
             socialEventSequence = 0L;
         }
         this.controlPort.set(0);
         this.previousAgentUsername = this.preferredAgentUsername;
         this.preferredAgentUsername = resolveAgentUsername(MineAstrConfig.BOT_DISPLAY_NAME.get());
-        if (!currentServer.isDedicatedServer()) {
-            disable("Agent 只在独立服务器中运行。");
+        this.localCompanionMode = !currentServer.isDedicatedServer() && localEndpoint != null;
+        this.minecraftHost = localCompanionMode ? localEndpoint.host() : MineAstrConfig.AGENT_SERVER_HOST.get();
+        this.minecraftPort = localCompanionMode ? localEndpoint.port() : MineAstrConfig.AGENT_SERVER_PORT.getAsInt();
+        this.localFocusPlayer = localCompanionMode ? localEndpoint.focusPlayer() : "";
+        if (!currentServer.isDedicatedServer() && !localCompanionMode) {
+            disable("单人世界未创建安全的环回 Agent 入口。");
             return;
         }
-        if (!MineAstrConfig.ENABLE_AGENT.getAsBoolean()) {
+        if (!enabled()) {
             state.set(State.DISABLED);
+            return;
+        }
+        baritoneSelected = "baritone".equals(System.getenv("MINEASTR_EXECUTION_BACKEND"));
+        if (baritoneSelected) {
+            try {
+                if (!localCompanionMode || currentServer.isPublished())
+                    throw new IllegalStateException("Baritone 当前仅支持授权的私有单人测试入口");
+                UUID uuid = UUID.fromString(System.getenv("MINEASTR_BARITONE_BOT_UUID"));
+                if (currentServer.getSingleplayerProfile().getName().equalsIgnoreCase(preferredAgentUsername))
+                    throw new IllegalStateException("Baritone 不得接管存档主人");
+                baritoneBackend = new MineAstrBaritoneBackend(currentServer, uuid, preferredAgentUsername, survivalStations);
+                state.set(State.STARTING);
+                startedAtMs = System.currentTimeMillis();
+                MineAstr.LOGGER.info("MineAstr Baritone backend awaiting configured Bot client: {} at {}:{}", preferredAgentUsername, minecraftHost, minecraftPort);
+            } catch (RuntimeException exc) { fail(safeMessage(exc)); }
             return;
         }
         if (process != null && process.isAlive()) return;
@@ -183,18 +219,27 @@ public final class MineAstrAgentManager implements AutoCloseable {
             Map<String, String> environment = builder.environment();
             environment.put("MINEASTR_AGENT_TOKEN", token);
             environment.put("MINEASTR_SERVER_AUTHORITY", "true");
+            // The two switches must agree or nothing happens: the mod config
+            // decides whether pushes are sent, this variable decides whether the
+            // Agent builds and exposes the rich snapshot at all.
+            environment.put("MINEASTR_RICH_OBSERVATION",
+                    MineAstrConfig.AGENT_RICH_OBSERVATION_ENABLED.getAsBoolean() ? "1" : "0");
             environment.put("MINEASTR_AGENT_DATA_DIR", dataDir.toString());
-            environment.put("MINEASTR_MC_HOST", MineAstrConfig.AGENT_SERVER_HOST.get());
-            environment.put("MINEASTR_MC_PORT", Integer.toString(MineAstrConfig.AGENT_SERVER_PORT.getAsInt()));
+            environment.put("MINEASTR_MC_HOST", minecraftHost);
+            environment.put("MINEASTR_MC_PORT", Integer.toString(minecraftPort));
             environment.put("MINEASTR_MC_VERSION", SharedConstants.getCurrentVersion().getName());
             environment.put("MINEASTR_AGENT_USERNAME", preferredAgentUsername);
-            environment.put("MINEASTR_AGENT_AUTH", MineAstrConfig.AGENT_ACCOUNT_MODE.get().toLowerCase(Locale.ROOT));
-            environment.put("MINEASTR_AGENT_SESSION_POLICY",
-                    MineAstrConfig.AGENT_SESSION_POLICY.get().toLowerCase(Locale.ROOT));
+            environment.put("MINEASTR_AGENT_AUTH", localCompanionMode
+                    ? "offline" : MineAstrConfig.AGENT_ACCOUNT_MODE.get().toLowerCase(Locale.ROOT));
+            environment.put("MINEASTR_AGENT_SESSION_POLICY", localCompanionMode
+                    ? "players_online" : MineAstrConfig.AGENT_SESSION_POLICY.get().toLowerCase(Locale.ROOT));
             environment.put("MINEASTR_AGENT_IDLE_DISCONNECT_SECONDS",
                     Integer.toString(MineAstrConfig.AGENT_IDLE_DISCONNECT_SECONDS.getAsInt()));
-            environment.put("MINEASTR_COMPANION_ENABLED",
-                    Boolean.toString(MineAstrConfig.AGENT_COMPANION_ENABLED.getAsBoolean()));
+            environment.put("MINEASTR_COMPANION_ENABLED", Boolean.toString(companionEnabled()));
+            environment.put("MINEASTR_LOCAL_COMPANION", Boolean.toString(localCompanionMode));
+            if (localCompanionMode && !localFocusPlayer.isBlank()) {
+                environment.put("MINEASTR_LOCAL_FOCUS_PLAYER", localFocusPlayer);
+            }
             environment.put("MINEASTR_COMPANION_LINGER_SECONDS",
                     Integer.toString(MineAstrConfig.AGENT_COMPANION_LINGER_SECONDS.getAsInt()));
             environment.put("MINEASTR_HUMAN_BEHAVIOR_ENABLED",
@@ -229,7 +274,8 @@ public final class MineAstrAgentManager implements AutoCloseable {
                     Boolean.toString(MineAstrConfig.AGENT_ROADWEAVER_ROUTING_ENABLED.getAsBoolean()));
             environment.put("MINEASTR_RESUME_INTERRUPTED_NAVIGATION",
                     Boolean.toString(MineAstrConfig.AGENT_RESUME_INTERRUPTED_NAVIGATION.getAsBoolean()));
-            if (!MineAstrConfig.AGENT_JOIN_COMMANDS.get().isEmpty()) {
+            if (localCompanionMode) environment.remove("MINEASTR_AGENT_JOIN_COMMANDS");
+            if (!localCompanionMode && !MineAstrConfig.AGENT_JOIN_COMMANDS.get().isEmpty()) {
                 environment.put("MINEASTR_AGENT_JOIN_COMMANDS", String.join(
                         "\n", MineAstrConfig.AGENT_JOIN_COMMANDS.get().stream().limit(5).toList()));
             }
@@ -238,12 +284,12 @@ public final class MineAstrAgentManager implements AutoCloseable {
             environment.put("MINEASTR_AGENT_JOIN_COMMAND_SETTLE_MS",
                     Integer.toString(MineAstrConfig.AGENT_JOIN_COMMAND_SETTLE_MS.getAsInt()));
             environment.put("MINEASTR_FORBIDDEN_REGIONS", String.join("\n", MineAstrConfig.AGENT_FORBIDDEN_REGIONS.get()));
-            if (MineAstrConfig.AGENT_PROXY_PROTOCOL.getAsBoolean()
-                    && isLoopbackHost(MineAstrConfig.AGENT_SERVER_HOST.get())) {
+            if (!localCompanionMode && MineAstrConfig.AGENT_PROXY_PROTOCOL.getAsBoolean()
+                    && isLoopbackHost(minecraftHost)) {
                 environment.put("MINEASTR_PROXY_PROTOCOL", "true");
             }
             if (MineAstrConfig.AGENT_NEOFORGE_COMPATIBILITY.getAsBoolean()
-                    && isLoopbackHost(MineAstrConfig.AGENT_SERVER_HOST.get())) {
+                    && isLoopbackHost(minecraftHost)) {
                 NeoForgeManifest manifest = buildNeoForgeManifest();
                 environment.put("MINEASTR_NEOFORGE_QUERY_B64", manifest.encodedQuery());
                 environment.put("MINEASTR_NEOFORGE_COMPONENT_COUNT", Integer.toString(manifest.componentCount()));
@@ -523,6 +569,26 @@ public final class MineAstrAgentManager implements AutoCloseable {
                         MineAstr.LOGGER.info("MineAstr Agent 闲置断开已触发：idle_seconds={} last_task={}",
                                 payload.has("idle_seconds") ? payload.get("idle_seconds").getAsInt() : -1,
                                 lastTask);
+                    } else if (type.startsWith("survival_exit_") || type.startsWith("survival_tread_")
+                            || type.startsWith("survival_route_")
+                            || "survival_descent_turned".equals(type)
+                            || "survival_descent_abandoned".equals(type)
+                            || "survival_descent_tread_repair".equals(type)
+                            || "survival_mine_step".equals(type)) {
+                        // Round 61 spent 6 s inside the return walker and then
+                        // reported a bare "来路已改变"; every survival_* event
+                        // was dropped into debug logging, so the log could not
+                        // say which tread failed or why. Return failures are
+                        // now visible at INFO with the tread and the clause.
+                        MineAstr.LOGGER.warn(
+                                "MineAstr Agent 回程台阶事件：event={} route={} tread={} clause={} remaining={} position={}",
+                                sanitizeAudit(type),
+                                sanitizeAudit(jsonString(payload, "route", "stair_exit")),
+                                safeLogText(payload.has("tread") && !payload.get("tread").isJsonNull()
+                                        ? payload.get("tread").toString() : "none"),
+                                sanitizeAudit(jsonString(payload, "clause", "none")),
+                                sanitizeAudit(jsonString(payload, "remaining", "?")),
+                                safeLogText(payload.has("position") ? payload.get("position").toString() : "unknown"));
                     } else {
                         MineAstr.LOGGER.debug("MineAstr Agent：{}", safeLine);
                     }
@@ -550,7 +616,7 @@ public final class MineAstrAgentManager implements AutoCloseable {
         int exitCode = exited.exitValue();
         fail("Agent 进程意外退出，代码 " + exitCode);
         if (System.currentTimeMillis() - startedAtMs >= 60_000L) restartCount.set(0);
-        if (restartCount.incrementAndGet() <= 3 && server != null && MineAstrConfig.ENABLE_AGENT.getAsBoolean()) {
+        if (restartCount.incrementAndGet() <= 3 && server != null && enabled()) {
             try {
                 TimeUnit.SECONDS.sleep(5L * restartCount.get());
             } catch (InterruptedException interrupted) {
@@ -566,20 +632,22 @@ public final class MineAstrAgentManager implements AutoCloseable {
     public JsonObject status() {
         JsonObject result = new JsonObject();
         result.addProperty("ok", true);
-        result.addProperty("enabled", MineAstrConfig.ENABLE_AGENT.getAsBoolean());
+        result.addProperty("enabled", enabled());
+        result.addProperty("singleplayer_companion", localCompanionMode);
         result.addProperty("state", state.get().name().toLowerCase(Locale.ROOT));
         result.addProperty("node_version", nodeVersion);
-        result.addProperty("control_ready", controlPort.get() > 0);
+        result.addProperty("control_ready", baritoneSelected ? baritoneBackend != null && baritoneBackend.ready() : controlPort.get() > 0);
+        result.addProperty("execution_backend", baritoneSelected ? "baritone" : "mineflayer");
         result.addProperty("started_at_ms", startedAtMs);
         result.addProperty("restart_count", restartCount.get());
         result.addProperty("neoforge_compatibility_enabled", MineAstrConfig.AGENT_NEOFORGE_COMPATIBILITY.getAsBoolean());
         result.addProperty("neoforge_manifest_components", neoForgeComponentCount);
-        result.addProperty("proxy_protocol_enabled", MineAstrConfig.AGENT_PROXY_PROTOCOL.getAsBoolean()
-                && isLoopbackHost(MineAstrConfig.AGENT_SERVER_HOST.get()));
-        result.addProperty("session_policy", MineAstrConfig.AGENT_SESSION_POLICY.get());
+        result.addProperty("proxy_protocol_enabled", !localCompanionMode
+                && MineAstrConfig.AGENT_PROXY_PROTOCOL.getAsBoolean() && isLoopbackHost(minecraftHost));
+        result.addProperty("session_policy", localCompanionMode ? "players_online" : MineAstrConfig.AGENT_SESSION_POLICY.get());
         result.addProperty("human_player_count", humanPlayerCount.get());
         result.addProperty("idle_disconnect_seconds", MineAstrConfig.AGENT_IDLE_DISCONNECT_SECONDS.getAsInt());
-        result.addProperty("companion_enabled", MineAstrConfig.AGENT_COMPANION_ENABLED.getAsBoolean());
+        result.addProperty("companion_enabled", companionEnabled());
         result.addProperty("companion_linger_seconds", MineAstrConfig.AGENT_COMPANION_LINGER_SECONDS.getAsInt());
         result.addProperty("preferred_username", preferredAgentUsername);
         result.add("server_side_awareness", serverAwareness.deepCopy());
@@ -673,8 +741,27 @@ public final class MineAstrAgentManager implements AutoCloseable {
     }
 
     public CompletableFuture<JsonObject> request(String endpoint, JsonObject body, Duration timeout) {
-        if (!endpoint.matches("/(?:status|observe|task|cancel|waypoints|session|companion|events)")) {
+        if (!endpoint.matches("/(?:status|observe|task|cancel|waypoints|session|companion|events|observation)")) {
             return CompletableFuture.failedFuture(new IllegalArgumentException("不支持的 Agent 端点"));
+        }
+        if (baritoneSelected) {
+            MineAstrBaritoneBackend backend = baritoneBackend;
+            MinecraftServer current = server;
+            if (backend == null || current == null)
+                return CompletableFuture.failedFuture(new IllegalStateException("Baritone 未配置或未就绪"));
+            JsonObject args = body == null ? new JsonObject() : body.deepCopy();
+            try { validateRequest(endpoint, args); }
+            catch (RuntimeException exc) { return CompletableFuture.failedFuture(exc); }
+            CompletableFuture<JsonObject> answer = new CompletableFuture<>();
+            current.execute(() -> {
+                try {
+                    if (baritoneBackend != backend || stopping) throw new IllegalStateException("Baritone 会话已结束");
+                    JsonObject result = backend.request(endpoint, args);
+                    if ("/status".equals(endpoint) || "/observe".equals(endpoint)) lastAgentStatus = result.deepCopy();
+                    answer.complete(result);
+                } catch (RuntimeException exc) { answer.completeExceptionally(exc); }
+            });
+            return answer.orTimeout(timeout.toMillis(), TimeUnit.MILLISECONDS);
         }
         int port = controlPort.get();
         if (state.get() != State.RUNNING || port <= 0) {
@@ -692,27 +779,97 @@ public final class MineAstrAgentManager implements AutoCloseable {
             MineAstr.LOGGER.info("MineAstr Agent 任务审计：id={} type={} requester={}",
                     sanitizeAudit(taskId), sanitizeAudit(taskType), sanitizeAudit(requester));
         }
+        // Task-scoped farm zones must also filter the server's scan before its
+        // result cap. Carry a short server-issued reference over the vanilla
+        // command channel, not the potentially large list of cuboids.
+        JsonObject requestBody = body;
+        String farmScope = null;
+        if ("/task".equals(endpoint) && "farm_tend".equalsIgnoreCase(jsonString(body, "task_type", ""))
+                && body.has("args") && body.get("args").isJsonObject()) {
+            JsonObject args = body.getAsJsonObject("args");
+            if (args.has("protected_regions") && !args.getAsJsonArray("protected_regions").isEmpty()) {
+                requestBody = body.deepCopy();
+                try {
+                    farmScope = registerFarmScope(args.getAsJsonArray("protected_regions"));
+                    requestBody.getAsJsonObject("args").addProperty("farm_scope", farmScope);
+                } catch (IllegalStateException exc) {
+                    return CompletableFuture.failedFuture(exc);
+                }
+            }
+        }
         HttpRequest request = HttpRequest.newBuilder(URI.create("http://127.0.0.1:" + port + endpoint))
                 .header("Authorization", "Bearer " + token)
                 .header("Content-Type", "application/json")
                 .timeout(timeout)
-                .POST(HttpRequest.BodyPublishers.ofString(body == null ? "{}" : body.toString(), StandardCharsets.UTF_8))
+                .POST(HttpRequest.BodyPublishers.ofString(requestBody == null ? "{}" : requestBody.toString(), StandardCharsets.UTF_8))
                 .build();
+        final String issuedScope = farmScope;
         return client.sendAsync(request, HttpResponse.BodyHandlers.ofString(StandardCharsets.UTF_8))
                 .thenApply(response -> {
                     if (response.body().length() > MAX_CONTROL_BODY_CHARS) throw new IllegalStateException("Agent 响应过大");
                     JsonObject parsed = JsonParser.parseString(response.body()).getAsJsonObject();
                     if (response.statusCode() >= 400) {
+                        if (issuedScope != null) removeFarmScope(issuedScope);
                         String error = parsed.has("error") ? parsed.get("error").getAsString() : "HTTP " + response.statusCode();
                         throw new IllegalStateException(error);
                     }
                     if ("/status".equals(endpoint) || "/observe".equals(endpoint)) lastAgentStatus = parsed.deepCopy();
+                    if (issuedScope != null && parsed.has("accepted") && !parsed.get("accepted").getAsBoolean()) {
+                        removeFarmScope(issuedScope);
+                    }
                     return parsed;
                 });
     }
 
-    public void updateHumanPlayers(List<String> names) {
-        humanPlayerNames = names == null ? List.of() : names.stream()
+    private synchronized String registerFarmScope(JsonArray regions) {
+        long now = System.currentTimeMillis();
+        farmScopes.values().removeIf(scope -> scope.expiresAt() <= now);
+        if (farmScopes.size() >= 128) throw new IllegalStateException("临时农务区域过多，请稍后重试");
+        String key;
+        do { key = UUID.randomUUID().toString().replace("-", "").substring(0, 12); }
+        while (farmScopes.containsKey(key));
+        farmScopes.put(key, new FarmScope(regions.deepCopy(), now + Duration.ofMinutes(30).toMillis()));
+        return key;
+    }
+
+    private synchronized void removeFarmScope(String key) {
+        farmScopes.remove(key);
+    }
+
+    private synchronized JsonArray scopedFarmRegions(JsonObject args) {
+        if (!args.has("farm_scope")) return new JsonArray();
+        String key = args.get("farm_scope").getAsString();
+        FarmScope scope = farmScopes.get(key);
+        if (scope == null || scope.expiresAt() <= System.currentTimeMillis()) {
+            throw new IllegalStateException("农务任务临时禁区已失效，请重新提交任务");
+        }
+        return scope.regions();
+    }
+
+    /**
+     * Fire-and-forget delivery of a rich-observation batch to the Agent.
+     *
+     * <p>The Agent owns the interpretation: this method only guarantees that a
+     * malformed or oversized batch cannot block the server tick, and that a
+     * failed delivery is logged at debug level rather than spamming the console
+     * at 5 Hz.</p>
+     */
+    public void pushObservation(JsonObject payload) {
+        if (payload == null || !MineAstrConfig.AGENT_RICH_OBSERVATION_ENABLED.getAsBoolean()) return;
+        // At 5 Hz a slow or paused Agent would otherwise queue requests without
+        // bound. Skipping a batch is always safe: the next one carries absolute
+        // state plus the events that accumulated in between.
+        if (!observationInFlight.compareAndSet(false, true)) return;
+        request("/observation", payload, Duration.ofSeconds(2)).whenComplete((ignored, throwable) -> {
+            observationInFlight.set(false);
+            if (throwable != null && !stopping) {
+                Throwable cause = throwable.getCause() == null ? throwable : throwable.getCause();
+                MineAstr.LOGGER.debug("MineAstr Agent 观察推送失败：{}", safeMessage(cause));
+            }
+        });
+    }
+
+    public void updateHumanPlayers(List<String> names) {        humanPlayerNames = names == null ? List.of() : names.stream()
                 .filter(name -> name != null && name.matches("[A-Za-z0-9_]{3,16}"))
                 .filter(name -> !isAgentUsername(name))
                 .distinct()
@@ -760,8 +917,38 @@ public final class MineAstrAgentManager implements AutoCloseable {
      * Uses the authoritative server registry and inventory for data that a
      * protocol-only client cannot decode safely on a heavily modded server.
      */
+    boolean permitBaritoneBreak(ServerPlayer player, BlockPos pos, BlockState state) {
+        MineAstrBaritoneBackend backend = baritoneBackend;
+        return backend == null || backend.permitBreak(player, pos, state);
+    }
+
+    boolean permitBaritonePickup(ServerPlayer player, net.minecraft.world.entity.item.ItemEntity entity) {
+        MineAstrBaritoneBackend backend = baritoneBackend;
+        return backend == null || backend.permitPickup(player, entity);
+    }
+
+    void recordBaritonePickup(ServerPlayer player, net.minecraft.world.entity.item.ItemEntity entity,
+            net.minecraft.world.item.ItemStack original, net.minecraft.world.item.ItemStack remaining) {
+        MineAstrBaritoneBackend backend = baritoneBackend;
+        if (backend != null) backend.recordPickup(player, entity, original, remaining);
+    }
+
+    void baritoneReport(ServerPlayer player, MineAstrPayloads.BaritoneReport report) {
+        MineAstrBaritoneBackend backend = baritoneBackend;
+        if (backend != null) backend.report(player, report);
+    }
+
     public void tickServerAwareness(MinecraftServer currentServer) {
-        if (!MineAstrConfig.ENABLE_AGENT.getAsBoolean()) return;
+        if (!enabled()) return;
+        if (baritoneSelected) {
+            MineAstrBaritoneBackend backend = baritoneBackend;
+            if (backend != null) {
+                backend.tick();
+                state.set(backend.ready() ? State.RUNNING : State.STARTING);
+                lastAgentStatus = backend.request("/status", new JsonObject());
+            }
+            return;
+        }
         long now = System.currentTimeMillis();
         if (now < nextServerAwarenessAtMs) return;
         nextServerAwarenessAtMs = now + 1_000L;
@@ -779,6 +966,10 @@ public final class MineAstrAgentManager implements AutoCloseable {
         JsonObject awareness = new JsonObject();
         awareness.addProperty("online", true);
         awareness.addProperty("updated_at_ms", now);
+        // The Agent's command budget decays only by real server ticks. Without
+        // this field it has to assume a wall-clock rate, which is what let a
+        // lagging integrated server accumulate hidden spam debt and kick.
+        awareness.addProperty("tick", currentServer.getTickCount());
         awareness.addProperty("health", player.getHealth());
         awareness.addProperty("food", player.getFoodData().getFoodLevel());
         awareness.add("agent_inventory", MineAstrTools.buildInventory(player, false));
@@ -855,6 +1046,24 @@ public final class MineAstrAgentManager implements AutoCloseable {
         syncSessionPresence();
     }
 
+    private MineAstrSurvival survivalStations;
+
+    void setSurvivalStations(MineAstrSurvival survival) {
+        survivalStations = survival;
+    }
+
+    private java.util.function.BiFunction<ServerPlayer, JsonObject, JsonObject> survivalCraft;
+
+    private java.util.function.BiFunction<ServerPlayer, JsonObject, JsonObject> survivalPlace;
+
+    void setSurvivalCraft(java.util.function.BiFunction<ServerPlayer, JsonObject, JsonObject> handler) {
+        survivalCraft = handler;
+    }
+
+    void setSurvivalPlace(java.util.function.BiFunction<ServerPlayer, JsonObject, JsonObject> handler) {
+        survivalPlace = handler;
+    }
+
     public boolean canUseAuthorityCommand(ServerPlayer player) {
         return player != null && !token.isBlank() && isAgentUsername(player.getGameProfile().getName());
     }
@@ -872,14 +1081,15 @@ public final class MineAstrAgentManager implements AutoCloseable {
                     proof.getBytes(StandardCharsets.US_ASCII))) return 0;
             byte[] decoded = Base64.getUrlDecoder().decode(encodedPayload);
             if (decoded.length > 12_288) throw new IllegalArgumentException("服务端物品操作请求过大");
-            operation = JsonParser.parseString(new String(decoded, StandardCharsets.UTF_8)).getAsJsonObject();
+            var payload = JsonParser.parseString(new String(decoded, StandardCharsets.UTF_8));
+            operation = payload.isJsonArray() ? decodeCompactAuthorityOperation(payload.getAsJsonArray()) : payload.getAsJsonObject();
             operationId = operation.has("operation_id") ? operation.get("operation_id").getAsString() : "";
             taskType = operation.has("task_type") ? operation.get("task_type").getAsString().toLowerCase(Locale.ROOT) : "";
             if (!operationId.matches("[A-Za-z0-9_.-]{8,80}")) throw new IllegalArgumentException("物品操作 ID 无效");
             if (!Set.of("container_inspect", "container_transfer", "container_deposit", "furnace_inspect",
-                    "furnace_process", "furnace_collect", "inventory_inspect", "inventory_select",
+                    "furnace_process", "furnace_collect", "inventory_inspect", "inventory_select", "item_drops",
                     "inventory_eat", "inventory_equip_best", "inventory_select_weapon",
-                    "inventory_select_tool", "farm_scan", "farm_harvest").contains(taskType)) {
+                    "inventory_select_tool", "farm_scan", "farm_harvest", "survival_craft", "survival_place").contains(taskType)) {
                 throw new IllegalArgumentException("不支持的服务端物品操作：" + taskType);
             }
             JsonObject args = operation.has("args") && operation.get("args").isJsonObject()
@@ -903,7 +1113,21 @@ public final class MineAstrAgentManager implements AutoCloseable {
                     throw new IllegalStateException("Agent 距离目标方块超过 6 格");
                 }
             }
-            JsonObject result = MineAstrAgentInventoryAuthority.execute(player, taskType, args);
+            JsonObject result;
+            if ("survival_craft".equals(taskType)) {
+                if (survivalCraft == null) throw new IllegalStateException("生存合成不可用");
+                result = survivalCraft.apply(player, args);
+            } else if ("survival_place".equals(taskType)) {
+                if (survivalPlace == null) throw new IllegalStateException("生存放置不可用");
+                result = survivalPlace.apply(player, args);
+            } else {
+                final String dimension = player.serverLevel().dimension().location().toString();
+                final JsonArray taskRegions = Set.of("farm_scan", "farm_harvest").contains(taskType)
+                        ? scopedFarmRegions(args) : new JsonArray();
+                result = MineAstrAgentInventoryAuthority.execute(player, taskType, args,
+                        pos -> insideForbiddenRegion(dimension, pos.getX(), pos.getY(), pos.getZ())
+                                || insideTaskRegions(taskRegions, dimension, pos.getX(), pos.getY(), pos.getZ()));
+            }
             recordAuthorityOperation(operationId, taskType, true, result, "");
             return 1;
         } catch (RuntimeException | GeneralSecurityException exc) {
@@ -911,6 +1135,70 @@ public final class MineAstrAgentManager implements AutoCloseable {
                     exc.getMessage() == null ? exc.getClass().getSimpleName() : exc.getMessage());
             return 0;
         }
+    }
+
+    static JsonObject decodeCompactAuthorityOperation(JsonArray wire) {
+        if (wire.size() == 4 && wire.get(1).isJsonPrimitive() && wire.get(1).getAsJsonPrimitive().isString()
+                && "station".equals(wire.get(1).getAsString())) {
+            var args = new JsonObject();
+            args.add("task_suffix", wire.get(2));
+            args.add("station", wire.get(3));
+            var op = new JsonObject();
+            op.add("operation_id", wire.get(0));
+            op.addProperty("task_type", "survival_place");
+            op.add("args", args);
+            return op;
+        }
+        if ((wire.size() == 9 || wire.size() == 10) && wire.get(1).isJsonPrimitive() && wire.get(1).getAsJsonPrimitive().isString()
+                && Set.of("fs", "fh").contains(wire.get(1).getAsString())) {
+            boolean scan = "fs".equals(wire.get(1).getAsString());
+            var args = new JsonObject();
+            args.add("x", wire.get(2)); args.add("y", wire.get(3)); args.add("z", wire.get(4));
+            var dimension = wire.get(5).getAsJsonPrimitive();
+            if (dimension.isNumber()) {
+                args.add("dimension_code", dimension);
+                args.addProperty("dimension", List.of("minecraft:overworld", "minecraft:the_nether", "minecraft:the_end")
+                        .get(MineAstrSurvival.number(args, "dimension_code", 0, 2)));
+                args.remove("dimension_code");
+            } else args.add("dimension", dimension);
+            args.add("crop_id", wire.get(6));
+            args.add(scan ? "radius" : "keep_count", wire.get(7));
+            if (scan) args.add("max_count", wire.get(8));
+            if (wire.size() == 10) {
+                var scope = wire.get(9);
+                if (!scope.isJsonPrimitive() || !scope.getAsJsonPrimitive().isString() || !scope.getAsString().matches("[a-f0-9]{12}")) {
+                    throw new IllegalArgumentException("农务任务临时禁区引用无效");
+                }
+                args.add("farm_scope", scope);
+            }
+            var op = new JsonObject();
+            op.add("operation_id", wire.get(0));
+            op.addProperty("task_type", scan ? "farm_scan" : "farm_harvest");
+            op.add("args", args);
+            return op;
+        }
+        if (wire.size() != 7 || !wire.get(0).isJsonPrimitive() || !wire.get(0).getAsJsonPrimitive().isString()) {
+            throw new IllegalArgumentException("无效熔炉请求");
+        }
+        var args = new JsonObject();
+        String[] keys = {"opcode", "x", "y", "z", "input_count", "fuel"};
+        for (int i = 0; i < keys.length; i++) args.add(keys[i], wire.get(i + 1));
+        int opcode = MineAstrSurvival.number(args, "opcode", 0, 2);
+        var fuels = List.of("coal", "charcoal", "oak_planks", "birch_planks", "spruce_planks",
+                "dark_oak_planks", "acacia_planks", "jungle_planks", "mangrove_planks", "cherry_planks");
+        int fuel = MineAstrSurvival.number(args, "fuel", 0, fuels.size() - 1);
+        int inputCount = MineAstrSurvival.number(args, "input_count", 1, fuel < 2 ? 8 : 3);
+        if (fuel >= 2) args.addProperty("fuel_count", inputCount);
+        args.remove("opcode");
+        args.remove("fuel");
+        args.addProperty("dimension", "minecraft:overworld");
+        args.addProperty("input_item", "minecraft:raw_iron");
+        args.addProperty("fuel_item", "minecraft:" + fuels.get(fuel));
+        var operation = new JsonObject();
+        operation.add("operation_id", wire.get(0));
+        operation.addProperty("task_type", List.of("furnace_inspect", "furnace_collect", "furnace_process").get(opcode));
+        operation.add("args", args);
+        return operation;
     }
 
     private String authorityProof(String payload) throws GeneralSecurityException {
@@ -1193,9 +1481,11 @@ public final class MineAstrAgentManager implements AutoCloseable {
                     boolean critical = colliding || position.equals(origin) || position.equals(origin.above())
                             || position.equals(origin.below());
                     int structureConfidence = structureConfidence(player, position, state);
-                    if (!critical && !modded && !openable && !leaf && !hazard && structureConfidence < 45) continue;
+                    boolean climbable = state.is(BlockTags.CLIMBABLE);
+                    if (!critical && !modded && !openable && !leaf && !hazard && !climbable && structureConfidence < 45) continue;
 
                     JsonObject entry = blockNavigationDiagnostic(player, position, state);
+                    entry.addProperty("climbable", climbable);
                     entry.addProperty("modded", modded);
                     entry.addProperty("openable", openable);
                     entry.addProperty("open", openable && state.hasProperty(BlockStateProperties.OPEN)
@@ -1276,26 +1566,63 @@ public final class MineAstrAgentManager implements AutoCloseable {
 
     private static int computeStructureConfidence(ServerPlayer player, BlockPos position, BlockState state) {
         if (isOpenable(state)) return 100;
+        // The block itself must be a built material before any geometry can add
+        // to its score. A natural rock face always has neighbours on several
+        // sides, so shape-only scoring made every buried stone block look like
+        // a wall and the Bot could not cut its own shaft (rounds 43-48, 52-53).
+        String ownId = BuiltInRegistries.BLOCK.getKey(state.getBlock()).toString();
+        boolean builtMaterial = MineAstrTools.isLikelyConstructed(ownId);
         int score = state.hasBlockEntity() ? 55 : 0;
         var level = player.serverLevel();
-        boolean vertical = hasCollision(level.getBlockState(position.above()), level, position.above())
-                && hasCollision(level.getBlockState(position.below()), level, position.below());
-        boolean lineX = hasCollision(level.getBlockState(position.east()), level, position.east())
-                && hasCollision(level.getBlockState(position.west()), level, position.west());
-        boolean lineZ = hasCollision(level.getBlockState(position.north()), level, position.north())
-                && hasCollision(level.getBlockState(position.south()), level, position.south());
-        if (vertical) score += 12;
-        if (lineX || lineZ) score += 15;
+        if (builtMaterial) {
+            boolean vertical = hasCollision(level.getBlockState(position.above()), level, position.above())
+                    && hasCollision(level.getBlockState(position.below()), level, position.below());
+            boolean lineX = hasCollision(level.getBlockState(position.east()), level, position.east())
+                    && hasCollision(level.getBlockState(position.west()), level, position.west());
+            boolean lineZ = hasCollision(level.getBlockState(position.north()), level, position.north())
+                    && hasCollision(level.getBlockState(position.south()), level, position.south());
+            // Embedment is a weak hint even for a built block: a player wall is
+            // usually buried too. Keep 12+15 well under the 80 veto by itself so
+            // one wall segment never freezes a whole face.
+            if (vertical) score += 8;
+            if (lineX || lineZ) score += 9;
+            score += 5;
+        }
         for (Direction direction : Direction.Plane.HORIZONTAL) {
             BlockPos inside = position.relative(direction);
             if (!isNavigableColumn(player, inside)) continue;
+            // A roofed pocket in natural rock is a cave, not a built room. Only
+            // a pocket whose walls are actually constructed, or that holds a
+            // door, counts as a structure.
+            if (!enclosureIsBuilt(player, inside)) continue;
             score = Math.max(score, enclosureConfidence(player, inside));
         }
-        String id = BuiltInRegistries.BLOCK.getKey(state.getBlock()).toString();
-        if (MineAstrTools.isLikelyConstructed(id)) score += 5;
         return Math.min(100, score);
     }
 
+    // True when the pocket is enclosed by something a player built, or has a
+    // door within reach. Natural stone/dirt/deepslate walls do not qualify.
+    private static boolean enclosureIsBuilt(ServerPlayer player, BlockPos inside) {
+        var level = player.serverLevel();
+        for (Direction direction : Direction.Plane.HORIZONTAL) {
+            for (int distance = 1; distance <= 8; distance++) {
+                BlockPos cursor = inside.relative(direction, distance);
+                BlockState state = level.getBlockState(cursor);
+                if (isOpenable(state) && distance <= 4) return true;
+                if (hasCollision(state, level, cursor)
+                        || hasCollision(level.getBlockState(cursor.above()), level, cursor.above())) {
+                    String id = BuiltInRegistries.BLOCK.getKey(state.getBlock()).toString();
+                    if (MineAstrTools.isLikelyConstructed(id)) return true;
+                    break;
+                }
+            }
+        }
+        return false;
+    }
+
+    // Walls that the pocket actually presents to the room, counted only when the
+    // material is constructed (or is a door within reach). A rock pocket in a
+    // natural cave therefore reports 0 walls and never reaches the veto.
     private static int enclosureConfidence(ServerPlayer player, BlockPos inside) {
         var level = player.serverLevel();
         int walls = 0;
@@ -1307,19 +1634,28 @@ public final class MineAstrAgentManager implements AutoCloseable {
                 if (isOpenable(state) && distance <= 4) nearbyDoor = true;
                 if (hasCollision(state, level, cursor)
                         || hasCollision(level.getBlockState(cursor.above()), level, cursor.above())) {
-                    walls++;
-                    break;
+                    if (isOpenable(state) || MineAstrTools.isLikelyConstructed(
+                            BuiltInRegistries.BLOCK.getKey(state.getBlock()).toString())) {
+                        walls++;
+                    }                    break;
                 }
             }
         }
         int roofDistance = 0;
+        boolean builtRoof = false;
         for (int distance = 2; distance <= 8; distance++) {
             BlockPos roof = inside.above(distance);
-            if (hasCollision(level.getBlockState(roof), level, roof)) {
+            BlockState state = level.getBlockState(roof);
+            if (hasCollision(state, level, roof)) {
                 roofDistance = distance;
+                builtRoof = MineAstrTools.isLikelyConstructed(
+                        BuiltInRegistries.BLOCK.getKey(state.getBlock()).toString());
                 break;
             }
         }
+        // A constructed roof is what makes a pocket look man-made; a stone
+        // ceiling over a natural hole must not.
+        if (!builtRoof && !nearbyDoor) return 20;
         return enclosureConfidence(walls, roofDistance, nearbyDoor);
     }
 
@@ -1413,13 +1749,13 @@ public final class MineAstrAgentManager implements AutoCloseable {
         return result;
     }
 
-    private static void validateRequest(String endpoint, JsonObject body) {
+    private void validateRequest(String endpoint, JsonObject body) {
         if ("/companion".equals(endpoint)) {
             String action = jsonString(body, "action", "status").toLowerCase(Locale.ROOT);
             if (!Set.of("start", "update", "stop", "status").contains(action)) {
                 throw new IllegalArgumentException("不支持的陪伴操作：" + action);
             }
-            if (!"status".equals(action) && !MineAstrConfig.AGENT_COMPANION_ENABLED.getAsBoolean()) {
+            if (!"status".equals(action) && !companionEnabled()) {
                 throw new IllegalStateException("服务端未开启 Agent 陪伴模式");
             }
             if (Set.of("start", "update").contains(action) && body.has("focus_player")
@@ -1438,7 +1774,9 @@ public final class MineAstrAgentManager implements AutoCloseable {
                 "wait", "eat", "interact_block", "interact_entity", "use_item", "container_inspect",
                 "container_transfer", "container_deposit", "farm_tend", "collect_items",
                 "furnace_inspect", "furnace_process", "equip_best", "sleep", "inspect_entity",
-                "pickup_item", "craft", "place_block", "dig_block").contains(type)) {
+                "pickup_item", "craft", "place_block", "dig_block").contains(type)
+                && !(body.has("survival_task") && body.get("survival_task").getAsBoolean()
+                    && (MineAstrSurvival.POINT_ACTIONS.contains(type) || MineAstrSurvival.OTHER_ACTIONS.contains(type)))) {
             throw new IllegalArgumentException("服务端不允许任务类型：" + type);
         }
         if (Set.of("container_transfer", "container_deposit", "farm_tend", "collect_items", "interact_entity",
@@ -1449,6 +1787,12 @@ public final class MineAstrAgentManager implements AutoCloseable {
         }
         JsonObject args = body.has("args") && body.get("args").isJsonObject()
                 ? body.getAsJsonObject("args") : new JsonObject();
+        if (args.has("farm_scope")) throw new IllegalArgumentException("farm_scope 由服务端生成");
+        var temporaryRegions = args.has("protected_regions") ? args.get("protected_regions") : new JsonArray();
+        validateTaskRegions(temporaryRegions);
+        if (!temporaryRegions.getAsJsonArray().isEmpty() && "use_item".equals(type)) {
+            throw new IllegalArgumentException("无明确方块目标的物品使用不能搭配临时禁区");
+        }
         if ("chat".equals(type) && args.has("message") && args.get("message").getAsString().length() > 256) {
             throw new IllegalArgumentException("Agent 聊天内容超过 256 字符");
         }
@@ -1459,8 +1803,52 @@ public final class MineAstrAgentManager implements AutoCloseable {
             int y = requiredCoordinate(args, "y");
             int z = requiredCoordinate(args, "z");
             String dimension = args.has("dimension") ? args.get("dimension").getAsString() : "minecraft:overworld";
-            if (insideForbiddenRegion(dimension, x, y, z)) throw new IllegalStateException("目标坐标位于 Agent 禁区内");
+            if (insideForbiddenRegion(dimension, x, y, z) || insideTaskRegions(temporaryRegions.getAsJsonArray(), dimension, x, y, z)) {
+                throw new IllegalStateException("目标坐标位于 Agent 禁区内");
+            }
         }
+    }
+
+    static void validateTaskRegions(com.google.gson.JsonElement input) {
+        if (!input.isJsonArray() || input.getAsJsonArray().size() > 8) {
+            throw new IllegalArgumentException("临时禁区必须是最多八个区域的数组");
+        }
+        for (var region : input.getAsJsonArray()) {
+            if (!region.isJsonArray() || region.getAsJsonArray().size() != 7) {
+                throw new IllegalArgumentException("临时禁区需要维度和两个角的坐标");
+            }
+            var fields = region.getAsJsonArray();
+            var dimension = fields.get(0);
+            if (!dimension.isJsonPrimitive() || !dimension.getAsJsonPrimitive().isString()
+                    || dimension.getAsString().length() > 80 || !dimension.getAsString().matches("[a-z0-9_.-]+:[a-z0-9_./-]+")) {
+                throw new IllegalArgumentException("临时禁区需要完整维度 ID");
+            }
+            for (int i = 1; i <= 6; i++) {
+                var c = fields.get(i);
+                if (!c.isJsonPrimitive() || !c.getAsJsonPrimitive().isNumber()) {
+                    throw new IllegalArgumentException("临时禁区坐标必须是整数");
+                }
+                double coordinate = c.getAsDouble();
+                if (!Double.isFinite(coordinate) || Math.abs(coordinate) > 30_000_000 || coordinate != Math.floor(coordinate)) {
+                    throw new IllegalArgumentException("临时禁区坐标无效");
+                }
+            }
+        }
+    }
+
+    static boolean insideTaskRegions(JsonArray regions, String dimension, int x, int y, int z) {
+        for (var region : regions) {
+            var fields = region.getAsJsonArray();
+            if (!dimension.equals(fields.get(0).getAsString())) continue;
+            int[] position = {x, y, z};
+            boolean inside = true;
+            for (int i = 0; i < 3; i++) {
+                int a = fields.get(i + 1).getAsInt(), b = fields.get(i + 4).getAsInt();
+                if (position[i] < Math.min(a, b) || position[i] > Math.max(a, b)) { inside = false; break; }
+            }
+            if (inside) return true;
+        }
+        return false;
     }
 
     private static int requiredCoordinate(JsonObject args, String name) {
@@ -1470,7 +1858,7 @@ public final class MineAstrAgentManager implements AutoCloseable {
         return value;
     }
 
-    private static boolean insideForbiddenRegion(String dimension, int x, int y, int z) {
+    static boolean insideForbiddenRegion(String dimension, int x, int y, int z) {
         for (String configured : MineAstrConfig.AGENT_FORBIDDEN_REGIONS.get()) {
             String[] fields = configured.split(",");
             if (fields.length != 7) continue;
@@ -1496,6 +1884,14 @@ public final class MineAstrAgentManager implements AutoCloseable {
         MineAstr.LOGGER.info("MineAstr Agent 已禁用：{}", error);
     }
 
+    public boolean enabled() {
+        return localCompanionMode || MineAstrConfig.ENABLE_AGENT.getAsBoolean();
+    }
+
+    public boolean companionEnabled() {
+        return localCompanionMode || MineAstrConfig.AGENT_COMPANION_ENABLED.getAsBoolean();
+    }
+
     private void fail(String error) {
         lastError = error;
         state.set(State.ERROR);
@@ -1505,6 +1901,10 @@ public final class MineAstrAgentManager implements AutoCloseable {
     @Override
     public synchronized void close() {
         stopping = true;
+        MineAstrBaritoneBackend backend = baritoneBackend;
+        baritoneBackend = null;
+        MinecraftServer currentServer = server;
+        if (backend != null && currentServer != null) currentServer.execute(backend::close);
         state.set(State.STOPPING);
         Process active = process;
         process = null;
@@ -1520,6 +1920,8 @@ public final class MineAstrAgentManager implements AutoCloseable {
         }
         state.set(State.STOPPED);
         server = null;
+        localCompanionMode = false;
+        localFocusPlayer = "";
         synchronized (this) {
             socialEvents.clear();
         }

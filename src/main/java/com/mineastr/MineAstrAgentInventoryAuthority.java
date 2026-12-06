@@ -2,6 +2,7 @@ package com.mineastr;
 
 import com.google.gson.JsonArray;
 import com.google.gson.JsonObject;
+import java.util.Comparator;
 import java.util.LinkedHashMap;
 import java.util.Locale;
 import java.util.Map;
@@ -13,6 +14,8 @@ import net.minecraft.server.level.ServerLevel;
 import net.minecraft.world.Container;
 import net.minecraft.world.effect.MobEffectCategory;
 import net.minecraft.world.entity.EquipmentSlot;
+import net.minecraft.world.entity.item.ItemEntity;
+import net.minecraft.world.phys.AABB;
 import net.minecraft.world.entity.player.Inventory;
 import net.minecraft.world.food.FoodProperties;
 import net.minecraft.world.item.ItemStack;
@@ -34,15 +37,17 @@ final class MineAstrAgentInventoryAuthority {
     private MineAstrAgentInventoryAuthority() {
     }
 
-    static JsonObject execute(ServerPlayer player, String taskType, JsonObject args) {
+    static JsonObject execute(ServerPlayer player, String taskType, JsonObject args,
+            java.util.function.Predicate<BlockPos> forbidden) {
         if ("inventory_inspect".equals(taskType)) return inventoryInspect(player);
+        if ("item_drops".equals(taskType)) return itemDrops(player, args);
         if ("inventory_select".equals(taskType)) return inventorySelect(player, args);
         if ("inventory_eat".equals(taskType)) return inventoryEat(player, args);
         if ("inventory_equip_best".equals(taskType)) return inventoryEquipBest(player);
         if ("inventory_select_weapon".equals(taskType)) return inventorySelectWeapon(player);
         if ("inventory_select_tool".equals(taskType)) return inventorySelectTool(player, args);
-        if ("farm_scan".equals(taskType)) return farmScan(player, args);
-        if ("farm_harvest".equals(taskType)) return farmHarvest(player, args);
+        if ("farm_scan".equals(taskType)) return farmScan(player, args, forbidden);
+        if ("farm_harvest".equals(taskType)) return farmHarvest(player, args, forbidden);
 
         BlockPos position = position(args);
         BlockEntity blockEntity = player.serverLevel().getBlockEntity(position);
@@ -64,6 +69,37 @@ final class MineAstrAgentInventoryAuthority {
         JsonObject result = MineAstrTools.buildInventory(player, false);
         result.addProperty("operation", "inventory_inspect");
         result.addProperty("authority", "minecraft_server");
+        return result;
+    }
+
+    private static JsonObject itemDrops(ServerPlayer player, JsonObject args) {
+        String path = string(args, "id", "");
+        if (!path.matches("[a-z0-9_]{1,64}")) throw new IllegalArgumentException("无效的拾取物品 ID");
+        String requested = "minecraft:" + path;
+        int count = 0;
+        for (ItemStack stack : player.getInventory().items) {
+            if (!stack.isEmpty() && itemId(stack).equals(requested)) count += stack.getCount();
+        }
+        String dimension = player.serverLevel().dimension().location().toString();
+        AABB bounds = player.getBoundingBox().inflate(8);
+        JsonArray drops = new JsonArray();
+        player.serverLevel().getEntitiesOfClass(ItemEntity.class, bounds, entity -> {
+            BlockPos pos = entity.blockPosition();
+            return entity.isAlive() && player.distanceToSqr(entity) <= 64 && itemId(entity.getItem()).equals(requested)
+                    && !MineAstrAgentManager.insideForbiddenRegion(dimension, pos.getX(), pos.getY(), pos.getZ());
+        }).stream().sorted(Comparator.comparingDouble(player::distanceToSqr))
+                .limit(32).filter(player::hasLineOfSight).limit(8).forEach(entity -> {
+                    JsonObject drop = new JsonObject();
+                    drop.addProperty("id", entity.getId());
+                    drop.addProperty("x", entity.getX());
+                    drop.addProperty("y", entity.getY());
+                    drop.addProperty("z", entity.getZ());
+                    drops.add(drop);
+                });
+        JsonObject result = new JsonObject();
+        result.addProperty("dimension", dimension);
+        result.addProperty("count", count);
+        result.add("drops", drops);
         return result;
     }
 
@@ -163,6 +199,10 @@ final class MineAstrAgentInventoryAuthority {
         JsonObject result = inventoryResult("inventory_select_tool", player);
         result.addProperty("target_block", BuiltInRegistries.BLOCK.getKey(state.getBlock()).toString());
         result.addProperty("destroy_speed", bestSpeed);
+        float progress = state.getDestroyProgress(player, player.serverLevel(), position);
+        if (Float.isFinite(progress) && progress > 0) {
+            result.addProperty("break_ticks", (int) Math.min(12000, Math.ceil(1.0 / progress)));
+        }
         result.add("selected_item", stackData(inventory.getSelected()));
         return result;
     }
@@ -362,8 +402,9 @@ final class MineAstrAgentInventoryAuthority {
         return result;
     }
 
-    private static JsonObject farmScan(ServerPlayer player, JsonObject args) {
+    private static JsonObject farmScan(ServerPlayer player, JsonObject args, java.util.function.Predicate<BlockPos> forbidden) {
         BlockPos center = position(args);
+        String cropId = requestedCrop(args);
         int radius = boundedInt(args, "radius", 6, 1, 8);
         int maximum = boundedInt(args, "max_count", 32, 1, 64);
         JsonArray crops = new JsonArray();
@@ -372,14 +413,17 @@ final class MineAstrAgentInventoryAuthority {
             for (int x = -radius; x <= radius && crops.size() < maximum; x++) {
                 for (int z = -radius; z <= radius && crops.size() < maximum; z++) {
                     BlockPos target = center.offset(x, y, z);
+                    if (!level.hasChunkAt(target) || forbidden.test(target) || !player.mayInteract(level, target)) continue;
                     BlockState state = level.getBlockState(target);
                     if (!isMatureCrop(state)) continue;
                     CropBlock crop = (CropBlock) state.getBlock();
+                    String actualId = BuiltInRegistries.BLOCK.getKey(crop).toString();
+                    if (!cropMatches(cropId, actualId)) continue;
                     JsonObject entry = new JsonObject();
                     entry.addProperty("x", target.getX());
                     entry.addProperty("y", target.getY());
                     entry.addProperty("z", target.getZ());
-                    entry.addProperty("block_id", BuiltInRegistries.BLOCK.getKey(crop).toString());
+                    entry.addProperty("block_id", actualId);
                     entry.addProperty("age", crop.getAge(state));
                     entry.addProperty("max_age", crop.getMaxAge());
                     crops.add(entry);
@@ -393,19 +437,32 @@ final class MineAstrAgentInventoryAuthority {
         return result;
     }
 
-    private static JsonObject farmHarvest(ServerPlayer player, JsonObject args) {
+    private static JsonObject farmHarvest(ServerPlayer player, JsonObject args, java.util.function.Predicate<BlockPos> forbidden) {
         BlockPos target = position(args);
         ServerLevel level = player.serverLevel();
+        if (!level.hasChunkAt(target) || forbidden.test(target) || !player.mayInteract(level, target)) {
+            throw new IllegalStateException("不允许收割该位置");
+        }
+        String cropId = requestedCrop(args);
+        int keep = args.has("keep_count") ? MineAstrSurvival.number(args, "keep_count", 0, 2304) : 0;
         BlockState state = level.getBlockState(target);
         if (!isMatureCrop(state)) throw new IllegalStateException("目标不是成熟且受支持的作物");
         CropBlock crop = (CropBlock) state.getBlock();
+        String actualId = BuiltInRegistries.BLOCK.getKey(crop).toString();
+        if (!cropMatches(cropId, actualId)) throw new IllegalStateException("目标不是本次任务指定的作物：" + cropId);
         ItemStack seed = crop.getCloneItemStack(level, target, state);
         if (seed.isEmpty()) throw new IllegalStateException("无法确认该作物的补种物品");
         String seedId = itemId(seed);
-        int seedSlot = findMainInventorySlot(player.getInventory(), seedId);
+        Inventory inventory = player.getInventory();
+        int seedSlot = findMainInventorySlot(inventory, seedId);
         if (seedSlot < 0) throw new IllegalStateException("背包中缺少补种物品：" + seedId);
+        int seedCount = inventory.items.stream().filter(s -> !s.isEmpty() && itemId(s).equals(seedId))
+                .mapToInt(ItemStack::getCount).sum();
+        if (!canSpendSeed(seedCount, keep)) {
+            throw new IllegalStateException("补种会使 " + seedId + " 少于保留量 " + keep);
+        }
 
-        ItemStack seedStack = player.getInventory().items.get(seedSlot);
+        ItemStack seedStack = inventory.items.get(seedSlot);
         seedStack.shrink(1);
         BlockEntity blockEntity = level.getBlockEntity(target);
         Block.dropResources(state, level, target, blockEntity, player, player.getMainHandItem());
@@ -416,10 +473,29 @@ final class MineAstrAgentInventoryAuthority {
         result.addProperty("x", target.getX());
         result.addProperty("y", target.getY());
         result.addProperty("z", target.getZ());
-        result.addProperty("block_id", BuiltInRegistries.BLOCK.getKey(crop).toString());
+        result.addProperty("block_id", actualId);
         result.addProperty("replanted", true);
         result.addProperty("seed_item", seedId);
+        result.addProperty("seed_remaining_after_replant", seedCount - 1);
         return result;
+    }
+
+    private static String requestedCrop(JsonObject args) {
+        if (!args.has("crop_id")) return "";
+        var field = args.get("crop_id");
+        if (!field.isJsonPrimitive() || !field.getAsJsonPrimitive().isString()) throw new IllegalArgumentException("作物 ID 无效");
+        String name = field.getAsString();
+        if (name.isEmpty()) return "";
+        if (!name.matches("(?:[a-z0-9_.-]+:)?[a-z0-9_./-]+")) throw new IllegalArgumentException("作物 ID 无效");
+        return name.contains(":") ? name : "minecraft:" + name;
+    }
+
+    static boolean cropMatches(String requested, String actual) {
+        return requested.isEmpty() || requested.equals(actual);
+    }
+
+    static boolean canSpendSeed(int inventoryCount, int keepCount) {
+        return keepCount >= 0 && inventoryCount > keepCount;
     }
 
     static boolean isMatureCrop(BlockState state) {

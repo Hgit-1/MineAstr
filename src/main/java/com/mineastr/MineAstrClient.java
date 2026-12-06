@@ -25,6 +25,7 @@ import net.minecraft.network.protocol.common.custom.CustomPacketPayload;
 import net.neoforged.fml.ModContainer;
 import net.neoforged.bus.api.SubscribeEvent;
 import net.neoforged.neoforge.client.event.ClientPlayerNetworkEvent;
+import net.neoforged.neoforge.client.event.ClientTickEvent;
 import net.neoforged.neoforge.client.gui.IConfigScreenFactory;
 import net.neoforged.neoforge.common.NeoForge;
 import net.neoforged.neoforge.network.PacketDistributor;
@@ -47,6 +48,23 @@ public final class MineAstrClient {
                 IConfigScreenFactory.class,
                 (container, parent) -> new MineAstrConfigScreen(parent));
         NeoForge.EVENT_BUS.register(MineAstrClient.class);
+        NeoForge.EVENT_BUS.register(com.mineastr.record.HumanRecordingClient.class);
+        NeoForge.EVENT_BUS.register(MineAstrBaritoneClient.class);
+    }
+
+    // Optional local recording camera. It never sends a spectate command or moves the player.
+    private static final String LOCAL_RECORDING_CAMERA = System.getenv("MINEASTR_LOCAL_RECORDING_CAMERA");
+
+    @SubscribeEvent
+    public static void onLocalRecordingCamera(ClientTickEvent.Post event) {
+        if (LOCAL_RECORDING_CAMERA == null || LOCAL_RECORDING_CAMERA.isBlank()) return;
+        Minecraft minecraft = Minecraft.getInstance();
+        if (!minecraft.hasSingleplayerServer() || minecraft.level == null || minecraft.player == null) return;
+        var subject = minecraft.level.players().stream()
+                .filter(player -> player != minecraft.player && player.isAlive()
+                        && player.getGameProfile().getName().equals(LOCAL_RECORDING_CAMERA)).findFirst().orElse(null);
+        var camera = subject == null ? minecraft.player : subject;
+        if (minecraft.getCameraEntity() != camera) minecraft.setCameraEntity(camera);
     }
 
     @SubscribeEvent
