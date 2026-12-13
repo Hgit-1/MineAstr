@@ -1,0 +1,100 @@
+:root {
+  color-scheme: light dark;
+  --bg: #10151c;
+  --card: #18212b;
+  --line: #2a3746;
+  --text: #e7eef6;
+  --muted: #93a4b8;
+  --accent: #4fc3a1;
+  --warn: #f0b357;
+  --error: #ef6b6b;
+}
+
+* { box-sizing: border-box; }
+
+/* .result/.warn 用了 display:grid/flex，会盖掉浏览器对 [hidden] 的默认 display:none。 */
+[hidden] { display: none !important; }
+
+body {
+  margin: 0;
+  padding: 32px 20px 64px;
+  background: radial-gradient(1200px 600px at 50% -10%, #1b2836, var(--bg));
+  color: var(--text);
+  font: 15px/1.6 "Noto Sans SC", "PingFang SC", system-ui, sans-serif;
+}
+
+main { max-width: 880px; margin: 0 auto; display: grid; gap: 20px; }
+
+header h1 { margin: 0 0 6px; font-size: 26px; letter-spacing: .02em; }
+.lead { margin: 0; color: var(--muted); }
+
+.card {
+  background: var(--card);
+  border: 1px solid var(--line);
+  border-radius: 12px;
+  padding: 18px 20px 20px;
+}
+
+.card h2 { margin: 0 0 12px; font-size: 17px; color: var(--accent); }
+
+.grid { display: grid; grid-template-columns: repeat(auto-fit, minmax(220px, 1fr)); gap: 12px; }
+
+label { display: grid; gap: 6px; color: var(--muted); font-size: 13px; }
+
+input, textarea {
+  width: 100%;
+  padding: 9px 10px;
+  border-radius: 8px;
+  border: 1px solid var(--line);
+  background: #0d131a;
+  color: var(--text);
+  font: inherit;
+  font-family: ui-monospace, "JetBrains Mono", monospace;
+  font-size: 13px;
+}
+
+textarea { resize: vertical; }
+
+.actions { display: flex; align-items: center; gap: 12px; margin-top: 14px; }
+
+button {
+  padding: 9px 16px;
+  border-radius: 8px;
+  border: 1px solid transparent;
+  background: var(--accent);
+  color: #0b1a16;
+  font-weight: 600;
+  cursor: pointer;
+}
+
+button:disabled { opacity: .5; cursor: progress; }
+
+pre {
+  margin: 0;
+  padding: 12px;
+  background: #0d131a;
+  border: 1px solid var(--line);
+  border-radius: 8px;
+  overflow-x: auto;
+  font-size: 12px;
+  white-space: pre-wrap;
+  word-break: break-all;
+}
+
+.hint { color: var(--muted); font-size: 13px; }
+.warn { color: var(--warn); font-size: 13px; }
+/* 未加密警告要能一眼看见，不能和普通提示同一层级。 */
+.warn.unencrypted {
+  color: var(--error);
+  font-weight: 600;
+  border: 1px solid var(--error);
+  border-left-width: 5px;
+  border-radius: 6px;
+  padding: 8px 10px;
+  line-height: 1.5;
+}
+.error { color: var(--error); font-size: 13px; }
+.result { margin-top: 14px; display: grid; gap: 10px; }
+code { color: var(--accent); }
+ul { margin: 0; padding-left: 20px; color: var(--muted); }
+li { margin: 4px 0; }

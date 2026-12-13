@@ -67,7 +67,7 @@ websocketUrl = "ws://192.168.1.20:8765/ws"
 
 ## 安装
 
-1. 将 MineAstr 仓库中的 `astrbot-plugin/` 目录复制或软链接到 AstrBot 的插件目录，并确保目录名为 `astrbot_plugin_mineastr`。
+1. 从 [插件 Release](https://github.com/Hgit-1/mineastr-plugin/releases/tag/v0.12.0) 下载 ZIP，在 AstrBot 中安装。手动安装时，将插件仓库根目录或 MineAstr 主仓库的 `astrbot-plugin/` 目录复制或软链接到 AstrBot 的插件目录，命名为 `astrbot_plugin_mineastr`。
 2. 如果 AstrBot 没有自动安装依赖，请在 AstrBot 环境中运行：
 
 ```bash
@@ -137,6 +137,10 @@ pip install -r requirements.txt
 0.12.0-dev.1 增加 WorldMind 开发预览：同步世界语义和显式设备示范，将示范编译为白名单技能 DSL，并要求管理员确认、专用沙盒内连续三次验证。L2 技能的正常执行使用十分钟一次性确认，绑定请求者与计划哈希；原始示范和精确坐标不进入 RAG。插件提供 `mineastr_search_worldmind`、`mineastr_record_demonstration`、`mineastr_manage_learned_skill`、`mineastr_run_learned_skill` 与计划解释工具。该版本是安全闭环的首个垂直切片，不是完整长期路线的最终实现。
 
 0.12.0-dev.2 扩展通用 Agent 工作流：`farm_tend` 扫描成熟的原版及 `CropBlock` 兼容 Mod 作物并逐株收割、消耗真实种子补种和收集掉落物；`collect_items` 批量拾取附近掉落物；`interact_entity` 可拿取指定背包物品后与实体交互；`container_deposit` 可按物品、保留数量和快捷栏策略批量整理入容器。四类动作都会改变世界或物品，必须绑定当前玩家明确确认。
+
+例如「只收小麦，给我留 8 粒种子」会使用 `farm_tend`、`crop_id="minecraft:wheat"` 和 `keep_count=8`。服务端只处理成熟小麦，并在每次收割和补种前核验背包里有多于 8 粒小麦种子；如果只有 8 粒，该株保持原样。其他作物不会被收割。
+
+例如「别砍我院子里的树」可以给本次 Agent 任务附加临时保护区域。`protected_regions_json` 是最多 8 个长方体的 JSON 数组，例如 `[["minecraft:overworld",10,60,-4,18,80,3]]`，两个角坐标均包含在内。院子边界不明确时先确认坐标；同一请求拆成多个会移动或修改世界的任务时，每个任务都应带上相同的区域。临时区域只对相应任务生效，并与管理员预设的禁区叠加。
 
 WorldMind 默认开启同步；`worldmind_sync_seconds` 默认 300。若要让模型辅助整理示范，可配置 `worldmind_provider_id`；留空或模型失败时使用确定性编译器。服务端的 `enablePassiveSkillLearning` 默认关闭，服主启用前必须更新数据告知。原始服务端数据位于世界目录 `data/mineastr/worldmind/snapshot.json`，插件候选技能位于 AstrBot 的 `data/mineastr/worldmind/<server_id>/skills.json`。
 
@@ -252,6 +256,10 @@ Minecraft Mod 提供 `enablePrivacyNotice`、`privacyNoticeText` 和 `privacyNot
 - 接入多个 Minecraft 服务器时，工具可以传入 `server_id` 查询指定服务器；只有一个服务器时无需填写。
 - 截图功能需要目标玩家安装客户端 Mod；只安装服务端 Mod 时基础聊天和查询可用，但截图不可用。
 - 命令工具的最终权限完全由 Minecraft Mod 的 `mineastr-common.toml` 决定。默认 `enableCommandTool = false`；不要为了省事把 `allowedCommandRules` 设为 `["*"]`。
+
+## 单人自动生存
+
+规划器会自动加载随插件发布的 [Minecraft 生存 skill](skills/minecraft-survival/SKILL.md)，按当前进度提供原版合成、采矿、维度和避险常识，无需另外安装。AI 决策由插件配置 `survival_ai_mode` 五态开关控制（环境变量 `MINEASTR_SURVIVAL_AI_MODE` 优先，未设置时回退到旧的 `MINEASTR_AI_SKILL_SELECT` 映射，再缺省为 `auto`）：`off` 全程只用本地规则；`skill` 只允许模型选一个原子技能并填参；`graph` 只允许模型生成整张节点依赖图（含一次错误摘要修复重试）；`code` 只允许模型生成一段受限代码（`run_code` 动作，须声明 `expected` 证据谓词）；`auto` 默认按 skill → graph → code 顺序依次尝试，全部失败才回落本地规则。三种 AI 模式都必须先过本地校验（技能表与参数模式、图编译与服务端 `validate`、代码合约与证据结算），敌怪压迫、工作站恢复、探挖状态、地下出洞和进行中的地形路线仍由 harness 直接处理。模型可调用的世界知识库（`WorldKnowledge`）是只读的：静态配方/熔炼/工具/掉落表、WorldMind 快照节点与已验证技能、本轮探索记忆三层，注入到三种模式的提示词上下文、代码模式的 `kb` 只读 API 以及只读工具 `mineastr_query_world_knowledge`。实际进度以 Minecraft 服务器证据为准，见[验收记录](SURVIVAL-ACCEPTANCE.md)。打开 AstrBot 的 MineAstr「生存任务图」视图可查看当前任务子图：箭头显示当前选用的依赖；同一输入可用 `from_any` 列出能够提供同一产出的备选节点，当前来源失效时会重新校验并尝试换边。文字详情列出每个节点实际调用的白名单动作代码、备选来源、阻塞原因与服务端证据。页面每秒请求更新一次，不把未来尚未生成的任务显示成已计划节点。
 
 ## AI 制作声明
 

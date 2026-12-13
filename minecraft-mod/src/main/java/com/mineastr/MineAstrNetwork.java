@@ -12,6 +12,12 @@ public final class MineAstrNetwork {
 
     public static void register(RegisterPayloadHandlersEvent event) {
         PayloadRegistrar registrar = event.registrar("1").optional();
+        registrar.playToClient(MineAstrPayloads.BaritoneCommand.TYPE, MineAstrPayloads.BaritoneCommand.CODEC,
+                MineAstrNetwork::handleBaritoneCommand);
+        registrar.playToServer(MineAstrPayloads.BaritoneReport.TYPE, MineAstrPayloads.BaritoneReport.CODEC,
+                (payload, context) -> context.enqueueWork(() -> {
+                    if (context.player() instanceof ServerPlayer player) MineAstr.bridge().baritoneReport(player, payload);
+                }));
         registrar.playToServer(
                 MineAstrPayloads.ClientHello.TYPE,
                 MineAstrPayloads.ClientHello.CODEC,
@@ -28,6 +34,18 @@ public final class MineAstrNetwork {
                 MineAstrPayloads.ScreenshotRequest.TYPE,
                 MineAstrPayloads.ScreenshotRequest.CODEC,
                 MineAstrNetwork::handleScreenshotRequest);
+    }
+
+    private static void handleBaritoneCommand(MineAstrPayloads.BaritoneCommand payload, IPayloadContext context) {
+        context.enqueueWork(() -> {
+            if (!FMLEnvironment.dist.isClient()) return;
+            try {
+                Class.forName("com.mineastr.MineAstrBaritoneClient")
+                        .getMethod("handle", MineAstrPayloads.BaritoneCommand.class).invoke(null, payload);
+            } catch (ReflectiveOperationException exc) {
+                MineAstr.LOGGER.warn("MineAstr Baritone handler: {}", exc.getMessage());
+            }
+        });
     }
 
     private static void handleClientHello(MineAstrPayloads.ClientHello payload, IPayloadContext context) {

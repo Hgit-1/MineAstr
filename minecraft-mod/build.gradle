@@ -44,7 +44,7 @@ def agentInstallDir = layout.buildDirectory.dir('agent-runtime')
 
 tasks.register('installAgentDependencies', Exec) {
     inputs.files(fileTree(agentSourceDir) {
-        include '*.js', 'package.json', 'package-lock.json'
+        include '*.js', 'package.json', 'package-lock.json', 'models/**/*.json'
     })
     outputs.dir(agentInstallDir.map { it.dir('node_modules') })
     workingDir agentSourceDir
@@ -52,7 +52,7 @@ tasks.register('installAgentDependencies', Exec) {
     doFirst {
         copy {
             from agentSourceDir
-            include '*.js', 'package.json', 'package-lock.json'
+            include '*.js', 'package.json', 'package-lock.json', 'models/**/*.json'
             into agentInstallDir
         }
     }
@@ -71,6 +71,10 @@ tasks.register('patchAgentDependencies', Exec) {
     workingDir agentSourceDir
     commandLine 'node', 'patch-pathfinder.js'
     doLast {
+        copy {
+            from agentSourceDir.file('node_modules/mineflayer/lib/plugins/digging.js')
+            into agentInstallDir.map { it.dir('node_modules/mineflayer/lib/plugins') }
+        }
         copy {
             from agentSourceDir.dir('node_modules/mineflayer-pathfinder')
             into agentInstallDir.map { it.dir('node_modules/mineflayer-pathfinder') }
@@ -93,6 +97,9 @@ tasks.named('processResources').configure {
         exclude 'mineastr-agent/**'
     } else {
         dependsOn tasks.named('packageAgentRuntime')
+        from('tools/record_to_rerun.py') {
+            into 'mineastr-recorder'
+        }
     }
 }
 

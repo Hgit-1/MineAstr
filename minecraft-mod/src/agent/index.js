@@ -8,29 +8,55 @@ const path = require('node:path')
 const mineflayer = require('mineflayer')
 const { pathfinder, Movements, goals } = require('mineflayer-pathfinder')
 const { Vec3 } = require('vec3')
-const { applyPathfinderCollisionCompatibility, navigateTo } = require('./navigation')
+const { installExplorationParkour } = require('./exploration-movement')
+const { applyPathfinderCollisionCompatibility, navigateTo, runPathfinderSegment } = require('./navigation')
+const { rememberPickupSource, takePickupBaseline, tryPickupStep, tryOrePickupView } = require('./pickup-approach')
+const { walkCaveLeg } = require('./cave-walk')
+const { createNavigationRecorder } = require('./record-navigation')
+const { opticalHit, opticalTarget, eyePosition, loadedSight, physicalTarget } = require('./optical-ray')
 const { ChunkNavigationCache } = require('./chunk-cache')
-const { applyNavigationPolicy, installAuthoritativeWorldCollision } = require('./navigation-policy')
+const { applyNavigationPolicy, dryPickupStances, estimateDryDetour, installAuthoritativeWorldCollision, installClimbPhysics, installDryTerrainLandings, nearbyStationSites, terrainLiquid, withDryPickupMovement } = require('./navigation-policy')
 const { executeJoinCommands, initialJoinCommandState, parseJoinCommands } = require('./join-commands')
 const { createCombatController, isAttackableHostile, isRetreatThreat } = require('./combat')
+const { SURVIVAL_ACTIONS, executeSurvivalAction, canProbeSoil, isSupportingBot, validDrop, treadSupportCell, navigationCanBreak } = require('./survival-actions')
+const { TerrainRouteStore, runIdFromTaskId, worldKey } = require('./terrain-routes')
+const { terrainMemoryFor, trackFootfalls } = require('./terrain-memory')
+const { PolicyScorer } = require('./policy-scorer')
+const { createAuthorityChannel, heldItemMatches } = require('./authority-channel')
+const TERRAIN_TASKS = new Set(['soil_staircase', 'stair_exit', 'cave_enter', 'cave_inspect', 'cave_exit', 'survey_terrain', 'mine_descent'])
 const { RoadNetwork } = require('./road-network')
 const { RESUMABLE_TYPES, TaskStore } = require('./task-store')
-const { resumeNavigationRecord, suspendNavigationRecord } = require('./task-lifecycle')
+const { taskProtectedRegions, insideTaskRegion, hasTaskProtection } = require('./task-protection')
+const { canPauseNavigation, navigationThreatName, resumeNavigationRecord, suspendNavigationRecord } = require('./task-lifecycle')
 const { AgentEventBuffer } = require('./agent-events')
 const { CompanionController } = require('./companion')
 const { executeInventoryTask } = require('./inventory-actions')
 const { HumanBehaviorController } = require('./human-behavior')
 const { executeHumanAction } = require('./human-actions')
+const { executeCodeAction } = require('./code-runtime')
+const { structureVeto, structureVetoAt, vetoThreshold } = require('./structure-veto')
 const { executeWorkAction } = require('./work-actions')
+const { dryResourceLanding, offerableDigTarget } = require('./dig-candidates')
 const { version: runtimeVersion } = require('./package.json')
+const {
+  createObservationChannel,
+  observationIntervalFromEnv,
+  richObservationEnabled
+} = require('./observation-channel')
 
 const token = process.env.MINEASTR_AGENT_TOKEN || ''
 const dataDir = process.env.MINEASTR_AGENT_DATA_DIR || process.cwd()
+const terrainWorld = worldKey(dataDir)
+function currentTerrainMemory(owner) {
+  if (bot !== owner || !activeTask?.survival || activeTask.state !== 'running') return null
+  return terrainMemoryFor(owner, terrainWorld, runIdFromTaskId(activeTask.task_id), normalizeDimension(owner.game?.dimension))
+}
 const host = process.env.MINEASTR_MC_HOST || '127.0.0.1'
 const port = parseInteger(process.env.MINEASTR_MC_PORT, 25565, 1, 65535)
 let username = validMinecraftUsername(process.env.MINEASTR_AGENT_USERNAME) || 'MineAstrBot'
 const version = process.env.MINEASTR_MC_VERSION || false
 const auth = process.env.MINEASTR_AGENT_AUTH === 'microsoft' ? 'microsoft' : 'offline'
+const viewDistance = parseInteger(process.env.MINEASTR_AGENT_VIEW_DISTANCE, 32, 2, 32)
 const joinCommands = parseJoinCommands(process.env.MINEASTR_AGENT_JOIN_COMMANDS)
 const joinCommandDelayMs = parseInteger(process.env.MINEASTR_AGENT_JOIN_COMMAND_DELAY_MS, 1000, 0, 5000)
 const joinCommandSettleMs = parseInteger(process.env.MINEASTR_AGENT_JOIN_COMMAND_SETTLE_MS, 1500, 0, 10000)
@@ -76,14 +102,23 @@ const socialDistance = parseInteger(process.env.MINEASTR_SOCIAL_DISTANCE, 3, 2, 
 const navigationCache = new ChunkNavigationCache(path.join(dataDir, 'navigation-cache'), {
   maxChunks: parseInteger(process.env.MINEASTR_NAV_CACHE_MAX_CHUNKS, 2048, 64, 16384)
 })
+// Rich observation is opt-in. When the switch is off this stays null and every
+// call site below is a single null check, so the legacy observe() payload and
+// its cost are untouched.
+const richObservation = richObservationEnabled()
+  ? createObservationChannel({ intervalMs: observationIntervalFromEnv() })
+  : null
 
 let bot = null
 let state = 'standby'
 let lastError = ''
 let activeTask = null
 let activeTaskArgs = null
+let activeTaskRegions = []
+let taskExecution = null
 let taskSequence = 0
 const recentTasks = new Map()
+const fencedTasks = new Set()
 let reconnectTimer = null
 let idleDisconnectTimer = null
 let taskConnectionTimer = null
@@ -91,6 +126,8 @@ let stopping = false
 let connectionBlocked = false
 let sessionDisconnecting = false
 let sessionReady = false
+const navigationRecorder = createNavigationRecorder(process.env.MINEASTR_RECORD_NAV_TRACE,
+  () => sessionReady ? bot?.entity?.position : null)
 let humanPlayerCount = 0
 let humanPlayers = []
 let wakeReason = null
@@ -105,6 +142,9 @@ let eating = false
 let retreating = false
 let hunting = false
 let serverAwareness = {}
+// The server's own tick counter, mirrored from every /session push. It is the
+// only honest source for CommandBudget decay; see command-budget.js.
+let serverTickValue = null
 let nearbyBlockAwareness = new Map()
 let survivalTimer = null
 let selfCareRunning = false
@@ -125,6 +165,13 @@ const waypointFile = path.join(dataDir, 'waypoints.json')
 let waypointData = loadWaypointData()
 const roadNetwork = new RoadNetwork(path.join(dataDir, 'road-network.json'), { enabled: roadWeaverRoutingEnabled })
 const taskStore = new TaskStore(path.join(dataDir, 'tasks.json'), { resumeEnabled: resumeInterruptedNavigation })
+const terrainRoutes = new TerrainRouteStore(path.join(dataDir, 'terrain-routes.json'))
+// Learned candidate re-ranker. Constructed lazily so a disabled deployment never
+// touches the model file, and so a missing model is a no-op rather than a crash.
+const policyScorer = new PolicyScorer()
+// Bounded history of dispatched survival ops, the model's "recent actions" input.
+const recentOps = []
+const authorityChannel = createAuthorityChannel({ serverTick: () => serverTickValue })
 let restoredNavigationTask = false
 restoreTaskState()
 
@@ -173,7 +220,8 @@ function parseForbiddenRegions(value) {
 function isForbidden(position, dimension = bot?.game?.dimension) {
   if (!position) return false
   const normalized = normalizeDimension(dimension)
-  return forbiddenRegions.some(region => normalizeDimension(region.dimension) === normalized &&
+  return (hasTaskProtection(activeTask, activeTaskRegions) && insideTaskRegion(activeTaskRegions, position, normalized))
+    || forbiddenRegions.some(region => normalizeDimension(region.dimension) === normalized &&
     position.x >= region.minX && position.x <= region.maxX &&
     position.y >= region.minY && position.y <= region.maxY &&
     position.z >= region.minZ && position.z <= region.maxZ)
@@ -189,15 +237,17 @@ function normalizeDimension(value) {
 
 function validateRestoredTask(task, args) {
   if (!args || typeof args !== 'object') return '持久化任务缺少参数'
-  let target = args
-  if (task.task_type === 'goto_waypoint') {
-    target = waypointData.waypoints[String(args.id || '')]
-    if (!target) return '要恢复的路径点已不存在'
-  }
+  if (task.survival) return '生存调度动作必须由原存档重新核对'
+  const target = task.task_type === 'goto_waypoint' ? waypointData.waypoints[String(args.id || '')] : args
+  if (!target) return '要恢复的路径点已不存在'
   const x = Number(target.x), y = Number(target.y), z = Number(target.z)
   if (![x, y, z].every(Number.isFinite)) return '要恢复的目标坐标无效'
   const dimension = target.dimension || args.dimension || 'minecraft:overworld'
-  if (isForbidden({ x, y, z }, dimension)) return '要恢复的目标位于 Agent 禁区'
+  let regions
+  try { regions = taskProtectedRegions(args.protected_regions) } catch (error) { return error.message }
+  if (isForbidden({ x, y, z }, dimension) || insideTaskRegion(regions, { x, y, z }, normalizeDimension(dimension))) {
+    return '要恢复的目标位于 Agent 禁区'
+  }
   return null
 }
 
@@ -213,6 +263,7 @@ function restoreTaskState() {
   }
   activeTask = { ...restored.activeTask, run_id: ++taskGeneration }
   activeTaskArgs = restored.activeTaskArgs
+  activeTaskRegions = taskProtectedRegions(activeTaskArgs?.protected_regions)
   restoredNavigationTask = true
   persistTasks()
 }
@@ -228,6 +279,7 @@ function persistTasks(activeOverride = undefined, argsOverride = undefined) {
 function emit(record) {
   const event = agentEvents.append({ time_ms: Date.now(), ...record })
   if (record?.type === 'navigation_physical_unstuck') lastPhysicalRecovery = event
+  navigationRecorder?.movement(event)
   process.stdout.write(`${JSON.stringify(event)}\n`)
 }
 
@@ -264,20 +316,33 @@ function maintenanceNeedsSession() {
   return eating || retreating || hunting
 }
 
+// Cells offered to the planner as probe candidates. They are visible but not
+// walked, so a staircase must never record them as travelled ground.
+let lastProbeCells = new Set()
+
 function awarenessAt(position) {
   if (!position) return null
   return nearbyBlockAwareness.get(`${Math.floor(position.x)},${Math.floor(position.y)},${Math.floor(position.z)}`) || null
 }
 
+// Only a door/gate-like block is worth protecting from the cutter. Blocking
+// every "openable" block also blocked cobblestone next to the crafting table
+// the Bot itself had placed, which stalled the stone chain for a whole round.
+const PROTECTED_OPENABLE = /(_door|_trapdoor|_fence_gate)$/
 function automaticNavigationBreakAllowed(block) {
+  if (hasTaskProtection(activeTask, activeTaskRegions) && isForbidden(block?.position)) return false
   const known = awarenessAt(block?.position)
-  if (known?.protected || known?.openable || Number(known?.structure_confidence) >= 80) return false
+  if (structureVeto(block?.position, { awarenessAt })) return false
+  if (known?.openable && PROTECTED_OPENABLE.test(String(block?.name || known?.id || ''))) return false
   const origin = bot?.entity?.position
   if (!origin) return true
+  // Only a door at the Bot's own level can plausibly be the thing it is
+  // trapped behind. A surface door 4 blocks up used to veto every cut, which
+  // made deep mining impossible (round 46: can_break:nearby_door:stone at y=58).
   return !(Array.isArray(serverAwareness?.nearby_blocks) ? serverAwareness.nearby_blocks : [])
-    .some(entry => entry?.openable
-      && Math.abs(Number(entry.y) - Number(origin.y)) <= 4
-      && Math.hypot(Number(entry.x) - Number(origin.x), Number(entry.z) - Number(origin.z)) <= 10)
+    .some(entry => entry?.openable && PROTECTED_OPENABLE.test(String(entry?.id || entry?.name || ''))
+      && Math.abs(Number(entry.y) - Number(origin.y)) <= 1
+      && Math.hypot(Number(entry.x) - Number(origin.x), Number(entry.z) - Number(origin.z)) <= 6)
 }
 
 function desiredWakeReason() {
@@ -360,7 +425,7 @@ function connectBot() {
   neoForgeNegotiated = false
   try {
     const options = {
-      host, port, username, auth, version, hideErrors: true,
+      host, port, username, auth, version, viewDistance, hideErrors: true,
       customPackets: neoForgeCustomPackets,
       plugins: { craft: !neoForgeQuery }
     }
@@ -388,6 +453,14 @@ function connectBot() {
     created._client.once('compress', () => created._client.decompressor?.prependListener('data', recordFrame))
     created.loadPlugin(pathfinder)
     created._client.on('custom_payload', packet => handleNeoForgePayload(created, packet))
+    created._client.on('game_state_change', packet => {
+      // Minecraft 1.21.1 sends a zero value when opening the vanilla End credits.
+      if (created.version === '1.21.1' && activeTask?.survival && activeTask.task_type === 'enter_portal'
+          && normalizeDimension(created.game?.dimension) === 'minecraft:the_end'
+          && (packet.reason === 4 || packet.reason === 'win_game') && packet.gameMode === 0) {
+        created._client.write('client_command', { actionId: 0 })
+      }
+    })
     created._client.on('packet', (data, metadata) => {
       recentProtocolPackets.push({
         state: metadata?.state || null,
@@ -417,8 +490,11 @@ function connectBot() {
         emit({ type: 'pathfinder_compatibility_applied', compatibility: navigationCompatibility })
       }
       try {
-        installAuthoritativeWorldCollision(created, awarenessAt)
-        created.mineastrCanDigBlock = automaticNavigationBreakAllowed
+        installAuthoritativeWorldCollision(created, awarenessAt, { structureVetoThreshold: vetoThreshold() })
+        installClimbPhysics(created, { awarenessAt, isForbidden, minimumHealth: combatMinimumHealth })
+        // A route to a mining stance may contain implicit digging. Use the
+        // same live veto in A* and immediately before executing a planned dig.
+        created.mineastrCanDigBlock = block => navigationCanBreak(created, block, automaticNavigationBreakAllowed)
         const movements = new Movements(created)
         applyNavigationPolicy(movements, created, {
           allowDigging: navigationAllowDigging,
@@ -428,7 +504,7 @@ function connectBot() {
           placeCost: navigationPlaceCost,
           liquidCost: navigationLiquidCost,
           isForbidden,
-          canBreakBlock: automaticNavigationBreakAllowed,
+          canBreakBlock: created.mineastrCanDigBlock,
           blockAwareness: awarenessAt
         })
         created.pathfinder.setMovements(movements)
@@ -437,9 +513,13 @@ function connectBot() {
       }
       emit({ type: 'bot_online', username: created.username, version: created.version })
       created.world.on('chunkColumnLoad', corner => navigationCache.capture(created, corner, normalizeDimension(created.game?.dimension)))
-      created.on('blockUpdate', (_oldBlock, newBlock) => navigationCache.refreshLater(
-        created, newBlock?.position, normalizeDimension(created.game?.dimension)
-      ))
+      created.on('blockUpdate', (_oldBlock, newBlock) => {
+        navigationCache.refreshLater(created, newBlock?.position, normalizeDimension(created.game?.dimension))
+        // Client-side updates keep the change log complete even when the mod
+        // push is off (e.g. a vanilla server), at zero cost when disabled.
+        if (richObservation) richObservation.recordClientBlockUpdate(_oldBlock, newBlock,
+          normalizeDimension(created.game?.dimension))
+      })
       navigationCache.captureLoaded(created, normalizeDimension(created.game?.dimension))
       const joinResult = await executeJoinCommands({
         commands: joinCommands,
@@ -466,6 +546,7 @@ function connectBot() {
       }
       if (bot !== created || state !== 'online') return
       sessionReady = true
+      authorityChannel.setSession(`${created.username}:${connectedAt}:${connectionAttempts}`)
       combatController = createCombatController(created, {
         enabled: combatEnabled,
         radius: combatRadius,
@@ -491,11 +572,25 @@ function connectBot() {
       })
       combatController.start()
       companionController.startMotion()
+      // The warmer is what makes observation continuous instead of per-request:
+      // it keeps the 16x16x16 census and entity merge fresh between calls.
+      if (richObservation) {
+        richObservation.start(() => ({
+          bot,
+          dimension: normalizeDimension(bot?.game?.dimension),
+          tick: serverTickValue,
+          inventory: inventorySummary(),
+          classifyEntity: entity => isAttackableHostile(bot, entity),
+          classifyThreat: entity => isRetreatThreat(entity),
+          isForbidden
+        }))
+      }
       survivalTimer = setInterval(() => void selfCare(), 1000)
       survivalTimer.unref?.()
       startWaitingTask()
       reconcileSession()
     })
+    trackFootfalls(created, () => currentTerrainMemory(created), navigationRecorder?.footfall)
     created.on('health', () => void selfCare())
     created.on('death', () => {
       lastDeathAt = Date.now()
@@ -513,6 +608,12 @@ function connectBot() {
       lastError = safeError(reason)
       lastDisconnectError = lastError
       pendingSessionExit = { code: 'kicked', expected: false, detail: lastError }
+      // A real spam kick means our own model was wrong; back the next session
+      // off instead of reconnecting straight into the same debt.
+      const penalty = authorityChannel.penalty(lastError)
+      if (penalty > 0) {
+        emit({ type: 'bot_spam_penalty', wait_ms: penalty, detail: lastError })
+      }
       if (/running NeoForge|install NeoForge|neoforge\.network\.negotiation/i.test(lastError)) {
         connectionBlocked = true
         state = 'incompatible_server'
@@ -539,10 +640,12 @@ function connectBot() {
       clearTimeout(connectionTimeout)
       combatController?.stop('connection_ended')
       combatController = null
+      richObservation?.stop()
       if (survivalTimer) clearInterval(survivalTimer)
       survivalTimer = null
       bot = null
       sessionReady = false
+      authorityChannel.setSession(null)
       const expectedIdleDisconnect = sessionDisconnecting
       sessionDisconnecting = false
       const protocolReason = safeError(reason)
@@ -567,6 +670,8 @@ function connectBot() {
         if (!suspendNavigationTask(`连接中断：${safeError(reason)}`, null, 'connection_interrupted', false)) {
           finishTask(activeTask.run_id, false, `连接中断：${safeError(reason)}`)
         }
+      } else if (activeTask?.state === 'suspended' && !RESUMABLE_TYPES.has(activeTask.task_type)) {
+        finishTask(activeTask.run_id, false, `连接中断：${safeError(reason)}`)
       }
       if (!stopping) {
         if (desiredWakeReason()) scheduleConnect()
@@ -612,19 +717,56 @@ function handleNeoForgePayload(clientBot, packet) {
   }
 }
 
-async function requestServerAuthority(taskType, args = {}, timeoutMilliseconds = 12_000) {
+async function sendServerAuthority(taskType, args = {}, timeoutMilliseconds = 12_000) {
   if (!serverAuthorityEnabled || !bot || state !== 'online' || !sessionReady) {
     throw new Error('服务端权威物品操作通道尚未就绪')
   }
-  const operationId = `authority-${Date.now()}-${crypto.randomBytes(5).toString('hex')}`
-  const payload = Buffer.from(JSON.stringify({
+  // Rate-limit every authority command before it becomes a chat_command packet.
+  await authorityChannel.beforeSend(() => {
+    if (!bot || state !== 'online' || !sessionReady) {
+      const error = new Error('服务端权威物品操作通道尚未就绪')
+      error.code = 'AUTHORITY_CHANNEL_CLOSED'
+      throw error
+    }
+  })
+  const operationId = `auth-${crypto.randomBytes(12).toString('base64url')}`
+  // Keep ordinary iron smelting within the vanilla command length limit.
+  const compact = ['furnace_inspect', 'furnace_collect', 'furnace_process'].indexOf(taskType)
+  const compactFuel = ['coal', 'charcoal', ...['oak', 'birch', 'spruce', 'dark_oak', 'acacia', 'jungle', 'mangrove', 'cherry']
+    .map(wood => `${wood}_planks`)].findIndex(fuel => args.fuel_item === `minecraft:${fuel}`)
+  const furnace = compact >= 0 && args.dimension === 'minecraft:overworld' && args.input_item === 'minecraft:raw_iron'
+    && args.wait_mode === 'all' && compactFuel >= 0
+    && (args.fuel_count ?? 1) === (compactFuel < 2 ? 1 : args.input_count)
+  const station = taskType === 'survival_place'
+  const farm = ['farm_scan', 'farm_harvest'].indexOf(taskType)
+  const dimension = String(args.dimension || '').replace(/^minecraft:/, '')
+  const farmDimension = ['overworld', 'the_nether', 'the_end'].indexOf(dimension)
+  const farmCrop = String(args.crop_id || '').replace(/^minecraft:/, '')
+  const farmScope = farm >= 0 && activeTask?.task_type === 'farm_tend' && hasTaskProtection(activeTask, activeTaskRegions)
+    ? activeTaskArgs?.farm_scope : ''
+  if (farm >= 0 && activeTaskRegions.length && activeTask?.task_type === 'farm_tend'
+      && (!hasTaskProtection(activeTask, activeTaskRegions) || !/^[a-f0-9]{12}$/.test(farmScope || ''))) {
+    throw new Error('农务任务缺少有效的服务端临时禁区引用')
+  }
+  const payload = Buffer.from(JSON.stringify(station ? [operationId, 'station', args.task_suffix, args.station]
+    : farm >= 0 ? [operationId, farm ? 'fh' : 'fs', args.x, args.y, args.z,
+      farmDimension < 0 ? args.dimension : farmDimension, farmCrop,
+      farm ? args.keep_count || 0 : args.radius, farm ? 0 : args.max_count, ...(farmScope ? [farmScope] : [])]
+    : furnace ? [operationId, compact, args.x, args.y, args.z,
+    args.input_count, compactFuel] : {
     operation_id: operationId,
     task_type: String(taskType || '').slice(0, 64),
     args
   }), 'utf8').toString('base64url')
   if (payload.length > 16_384) throw new Error('服务端权威物品操作请求过大')
   const proof = crypto.createHmac('sha256', token).update(payload, 'ascii').digest('hex')
+  if (farm >= 0 && `/mineastr agent-internal ${payload} ${proof}`.length - 1 > 256) {
+    throw new Error('作物或维度 ID 过长，无法发送农务请求')
+  }
   bot.chat(`/mineastr agent-internal ${payload} ${proof}`)
+  // Selection answers are cached by the authority channel: repeating the same
+  // tool/weapon request while the held stack still matches produced a command
+  // packet per dig and per combat tick, which is what vanilla metered.
   const deadline = Date.now() + Math.max(2_000, Math.min(30_000, timeoutMilliseconds))
   while (Date.now() < deadline) {
     const operations = Array.isArray(serverAwareness?.agent_operations)
@@ -637,6 +779,32 @@ async function requestServerAuthority(taskType, args = {}, timeoutMilliseconds =
     await delay(100)
   }
   throw new Error(`等待服务端权威物品操作超时：${taskType}`)
+}
+
+// Only idempotent "select the best X" reads may be served from cache; every
+// state-changing operation still travels on the wire exactly once per request.
+const CACHEABLE_SELECTIONS = new Set(['inventory_select_tool', 'inventory_select_weapon'])
+
+// The server selects a tool from the target block state, so two cuts of the
+// same block type share one answer. Keying on the live block collapses a
+// staircase of eighteen dirt cuts into a single command packet instead of
+// eighteen.
+function selectionCacheKey(type, args) {
+  if (type === 'inventory_select_weapon') return type
+  const x = Math.floor(Number(args.x)), y = Math.floor(Number(args.y)), z = Math.floor(Number(args.z))
+  const dimension = String(args.dimension || '')
+  if (![x, y, z].every(Number.isFinite)) return `${type}:${dimension}`
+  const name = String(bot?.blockAt?.(new Vec3(x, y, z))?.name || '')
+  return name ? `${type}:${name}:${dimension}` : `${type}:${x},${y},${z}:${dimension}`
+}
+
+async function requestServerAuthority(taskType, args = {}, timeoutMilliseconds = 12_000) {
+  const type = String(taskType || '')
+  if (!CACHEABLE_SELECTIONS.has(type)) return sendServerAuthority(type, args, timeoutMilliseconds)
+  return authorityChannel.selectCached(selectionCacheKey(type, args),
+    () => sendServerAuthority(type, args, timeoutMilliseconds), {
+      validate: result => heldItemMatches(bot, result)
+    })
 }
 
 function status() {
@@ -697,6 +865,9 @@ function status() {
     },
     proxy_protocol: useProxyProtocol,
     last_protocol_diagnostic: lastProtocolDiagnostic,
+    // Present only when the feature is on, so a disabled Agent's payload is
+    // byte-for-byte what it was before this file learned about the channel.
+    ...(richObservation ? { rich_observation: { enabled: true, ...richObservation.status() } } : {}),
     navigation: {
       backend: roadNetwork.status().available ? 'roadweaver-hybrid' : 'mineflayer-pathfinder-a-star',
       segmented: true,
@@ -740,7 +911,11 @@ function status() {
       sleep: true,
       inspect_entity: true,
       pickup_item: true,
-      craft: !neoForgeNegotiated,
+      // Crafting is not available through the client in a degraded session (it
+      // cannot decode the recipe book), but the server authority can match a
+      // stock recipe against the real inventory. Claiming `false` here made the
+      // planner treat planks/doors/slabs/fences as permanently 材料不足.
+      craft: !neoForgeNegotiated || serverAuthorityEnabled,
       place_block: !neoForgeNegotiated || serverAuthorityEnabled,
       dig_block: navigationAllowDigging,
       inventory_protocol_degraded: neoForgeNegotiated
@@ -751,6 +926,48 @@ function status() {
 function taskStatus(task, includeData) {
   if (!task) return null
   const result = { ...task }
+  const receipt = result.data?.operation_result
+  // A failed terrain action has no `operation_result` (the action threw), but a
+  // classified cave failure still has to reach the planner as data - the prose
+  // message alone forces it back to substring matching. `action_error` is set by
+  // `finishTask` from the thrown error's own tags when they are present.
+  const failure = result.data?.action_error
+  if (task.survival && TERRAIN_TASKS.has(task.task_type) && !receipt && failure) {
+    result.terrain_result = { operation: task.task_type, resource_seen: false, target: null,
+      can_continue: false, position: failure.terrain_position ? vectorJson(failure.terrain_position) : null,
+      ...(failure.terminal_hazard ? { terminal_hazard: failure.terminal_hazard } : {}),
+      ...(failure.cave_reason ? { cave_reason: String(failure.cave_reason).slice(0, 32) } : {}),
+      ...(Number.isFinite(failure.cave_nearest) ? { cave_nearest: failure.cave_nearest } : {}) }
+  }
+  if (task.survival && TERRAIN_TASKS.has(task.task_type)
+      && receipt?.operation === task.task_type) {
+    result.terrain_result = { operation: receipt.operation, resource_seen: Boolean(receipt.target),
+      target: receipt.target ? vectorJson(receipt.target) : null,
+      ...(receipt.target_name ? { target_name: String(receipt.target_name).slice(0, 64) } : {}),
+      can_continue: receipt.can_continue === true, position: vectorJson(receipt.position),
+      ...(receipt.stop_reason ? { stop_reason: String(receipt.stop_reason).slice(0, 40) } : {}),
+      ...(receipt.recovered ? { recovered: true } : {}),
+      ...(['mine_descent', 'soil_staircase'].includes(receipt.operation) && receipt.return_required === false ? { return_required: false } : {}),
+      ...(receipt.cave_entrance ? { cave_entrance: vectorJson(receipt.cave_entrance) } : {}),
+      // A cave failure is classified, not just reported: the planner uses it to
+      // decide between "relocate and look for another mouth" and "this area has
+      // no cave". Both the token and the nearest candidate are carried.
+      ...(receipt.cave_reason ? { cave_reason: String(receipt.cave_reason).slice(0, 32) } : {}),
+      ...(Number.isFinite(receipt.cave_nearest) ? { cave_nearest: receipt.cave_nearest } : {}),
+      ...(receipt.operation === 'soil_staircase' ? { depth: receipt.depth, stone_block: receipt.stone_block,
+        iron_block: receipt.iron_block, stone_exposed: receipt.stone_exposed === true,
+        stone_recheckable: receipt.stone_recheckable === true } : {}),
+      ...(receipt.operation === 'emergency_ascent' || receipt.escaped_steps
+        ? { escaped_steps: receipt.escaped_steps } : {}),
+      // Why a cut was refused, so a shallow shaft can be diagnosed without a
+      // debugger (every descent otherwise looks identical as "no_safe_cut").
+      ...(Array.isArray(receipt.cut_refused) ? { cut_refused: receipt.cut_refused.slice(0, 6) } : {}),
+      // Why a shaft may not *start*, and how deep a descent actually got. A
+      // refusal without its clause made round 97's log read
+      // "下行起点不合格…；no_safe_start", which names nothing.
+      ...(receipt.start_refused ? { start_refused: String(receipt.start_refused).slice(0, 48) } : {}),
+      ...(Number.isFinite(receipt.depth) ? { depth: receipt.depth } : {}) }
+  }
   if (!includeData) delete result.data
   return result
 }
@@ -807,14 +1024,40 @@ function observe(distance = 8) {
       distance: round(entity.position.distanceTo(bot.entity.position)),
       position: vectorJson(entity.position)
     }))
-  return {
+  const visible = visibleBlocks(distance)
+  const inventory = inventorySummary()
+  const result = {
     ...status(),
     yaw: round(bot.entity.yaw),
     pitch: round(bot.entity.pitch),
     target_block: target ? blockJson(target) : null,
-    visible_blocks: visibleBlocks(distance),
+    visible_blocks: visible,
     nearby_entities: nearby,
-    inventory: inventorySummary()
+    inventory
+  }
+  // Rich fields are additive and namespaced: every key above keeps its old
+  // meaning, so existing plugins can ignore `rich_observation` entirely.
+  if (richObservation) result.rich_observation = richObservationView(distance, visible, inventory)
+  return result
+}
+
+// Builds the additive payload. Any failure here must leave the legacy view
+// intact, which is why the whole block is guarded instead of only its inputs.
+function richObservationView(distance, visible, inventory) {
+  try {
+    return richObservation.snapshot(bot, {
+      distance,
+      dimension: normalizeDimension(bot?.game?.dimension),
+      tick: serverTickValue,
+      inventory,
+      visibleBlocks: visible,
+      serverAwareness,
+      classifyEntity: entity => isAttackableHostile(bot, entity),
+      classifyThreat: entity => isRetreatThreat(entity),
+      isForbidden
+    })
+  } catch (error) {
+    return { schema_version: 1, error: safeError(error), entities: [], visible_blocks: [], recent_block_changes: [] }
   }
 }
 
@@ -829,18 +1072,131 @@ function blockJson(block) {
 
 function visibleBlocks(distance) {
   if (!bot?.entity || typeof bot.world?.raycast !== 'function') return []
-  const origin = bot.entity.position.offset(0, bot.entity.height || 1.62, 0)
+  const origin = eyePosition(bot)
   const seen = new Map()
-  for (const yawOffset of [-0.7, -0.35, 0, 0.35, 0.7]) {
-    for (const pitchOffset of [-0.35, 0, 0.35]) {
+  // Retain the physical foreground (e.g. the pane itself) as well as the
+  // optical background. Reject a physical ray over a missing chunk too.
+  const remember = hit => {
+    if (hit?.position && loadedSight(bot, origin, hit.position.offset(.5, .5, .5))) {
+      seen.set(`${hit.position.x},${hit.position.y},${hit.position.z}`, blockJson(hit))
+    }
+  }
+  for (const yawOffset of [0, -0.35, 0.35, -0.7, 0.7, -1.2, 1.2, -1.8, 1.8, -2.4, 2.4, Math.PI]) {
+    for (const pitchOffset of [0, -0.35, 0.35, -0.65, 0.65]) {
       const yaw = bot.entity.yaw + yawOffset
       const pitch = bot.entity.pitch + pitchOffset
       const direction = new Vec3(-Math.sin(yaw) * Math.cos(pitch), Math.sin(pitch), -Math.cos(yaw) * Math.cos(pitch))
-      const hit = bot.world.raycast(origin, direction, distance)
-      if (hit?.position) seen.set(`${hit.position.x},${hit.position.y},${hit.position.z}`, blockJson(hit))
+      remember(bot.world.raycast(origin, direction, distance))
+      remember(opticalHit(bot, origin, direction, distance))
     }
   }
-  return [...seen.values()].slice(0, 32)
+  // Absolute downward rays keep surface ores and nearby stations visible even
+  // when the previous dig left the camera pointing straight up or down.
+  for (let step = 0; step < 20; step++) {
+    const yaw = step * Math.PI / 10
+    for (const pitch of [-1.25, -0.75, -0.35, 0, 0.55]) {
+      const hit = opticalHit(bot, origin, new Vec3(-Math.sin(yaw) * Math.cos(pitch),
+        Math.sin(pitch), -Math.cos(yaw) * Math.cos(pitch)), distance)
+      if (hit?.position && /^(crafting_table|furnace|(?:deepslate_)?(?:coal|iron)_ore|stone|cobblestone|\w+_log)$/.test(hit.name)) {
+        seen.set(`${hit.position.x},${hit.position.y},${hit.position.z}`, blockJson(hit))
+      }
+    }
+  }
+  // Nearby blocks can lie between angular samples, particularly on steep terrain.
+  const feet = bot.entity.position.floored()
+  for (let x = -4; x <= 4; x++) for (let z = -4; z <= 4; z++) for (let y = -4; y <= 3; y++) {
+    if (x*x + y*y + z*z > 25) continue
+    const point = feet.offset(x, y, z)
+    const block = bot.blockAt(point)
+    if (!block || !/^(crafting_table|furnace|stone|cobblestone|(?:deepslate_)?(?:coal|iron)_ore)$/.test(block.name)) continue
+    const ray = point.offset(.5, .5, .5).minus(origin)
+    const length = ray.norm()
+    const hit = /_ore$/.test(block.name) ? opticalTarget(bot, point, distance, origin)
+      : length > 0 && length <= distance ? opticalHit(bot, origin, ray.scaled(1 / length), length) : null
+    if (hit?.position?.equals(point)) remember(hit)
+  }
+  // Find scarce blocks even when they fall between angular samples. Loaded
+  // block data only supplies candidates: every result still needs a clear ray.
+  if (bot.findBlocks && bot.registry?.blocksByName) {
+    const registered = Object.values(bot.registry.blocksByName)
+    // Dense forest must not exhaust the candidate budget for ore or stations.
+    for (const [pattern, count] of [[/^(?:deepslate_)?(?:iron|coal)_ore$/, 64], [/^(?:crafting_table|furnace)$/, 16], [/^\w+_log$/, 64]]) {
+      const matching = registered.filter(block => pattern.test(block.name)).map(block => block.id)
+      if (!matching.length) continue
+      for (const point of bot.findBlocks({ matching, maxDistance: Math.min(distance, 16), count })) {
+        if (seen.has(`${point.x},${point.y},${point.z}`)) continue
+        const ray = point.offset(.5, .5, .5).minus(origin)
+        const length = ray.norm()
+        if (length <= 0 || length > distance) continue
+        const hit = /_ore$/.test(bot.blockAt(point, false)?.name || '') ? opticalTarget(bot, point, distance, origin)
+          : opticalHit(bot, origin, ray.scaled(1 / length), length)
+        if (hit?.position?.equals(point)) remember(hit)
+      }
+    }
+  }
+  const priority = block => /crafting_table|furnace|_ore$/.test(block.name) ? 0 : /^(stone|cobblestone)$|_log$/.test(block.name) ? 1 : 2
+  const distanceToBot = block => bot.entity.position.distanceTo(block.position)
+  // Round 80's replan churn came from this list, not from the descent: a stone
+  // face that supported the tread the staircase had just cut was offered as a
+  // dig target, the mod refused it ("不能挖掉原路台阶的支撑方块"), and each refusal
+  // cost a full replan. Both support predicates are the mod's own, and the
+  // decision lives in `dig-candidates.js` so it is unit-tested without a client.
+  const pickupTerrain = { isForbidden, awarenessAt }
+  const nearbyDropRisk = new Map()
+  const dropRisk = block => nearbyDropRisk.get(block) ?? 1
+  const blocks = [...seen.values()]
+    .filter(block => {
+      const supportingBot = isSupportingBot(bot.entity.position, block.position)
+      const { x, y, z } = block.position
+      const p = new Vec3(x, y, z)
+      if (/_log$/.test(block.name)) {
+        return !supportingBot && Boolean(dryResourceLanding(bot, p, pickupTerrain))
+      }
+      if (!offerableDigTarget(block, { supportingBot, treadSupport: treadSupportCell(bot, block.position) })) return false
+      if (/_ore$/.test(block.name)) {
+        block.dig_reachable = Boolean(physicalTarget(bot, p, 4.25, origin))
+      }
+      // A nearby block can be in digging reach yet drop into a pit below
+      // pickup's safe limit. Prefer supported drops before risking a replan;
+      // keep distant faces because their eventual digging stance can be lower.
+      if (/^(stone|cobblestone|(?:deepslate_)?(?:coal|iron)_ore)$/.test(block.name) && distanceToBot(block) <= 5) {
+        nearbyDropRisk.set(block, dryResourceLanding(bot, p, pickupTerrain) ? 0 : 2)
+      }
+      return true
+    })
+    .sort((a, b) => priority(a) - priority(b) || dropRisk(a) - dropRisk(b) || distanceToBot(a) - distanceToBot(b))
+  const stands = []
+  const center = bot.entity.position.floored()
+  const probes = []
+  // A column the Bot can see into but has not walked is NOT proof of travel.
+  // The old probe candidates put such cells on the staircase path, so a probe
+  // the Bot never used still got recorded as a route point (round 51: a route
+  // at (19,66,15) while the Bot actually stood at (8.66,66,11.5)).
+  const probeCells = new Set()
+  const probeOptions = { isForbidden, canBreak: automaticNavigationBreakAllowed }
+  lastProbeCells = probeCells
+  for (const depth of [3, 2, 1]) for (let x = -1; x <= 1; x++) for (let z = -1; z <= 1; z++) {
+    const point = center.offset(x, -depth, z)
+    if (canProbeSoil(bot, point, probeOptions)) {
+      probeCells.add(point.toString())
+      probes.push({ ...blockJson(bot.blockAt(point)), probe: true })
+    }
+  }
+  for (const air of nearbyStationSites(bot, origin, { isForbidden, awarenessAt })) {
+    probeCells.add(air.position.toString())
+    stands.push({ ...blockJson(air), name: 'air' })
+  }
+  for (const block of blocks) {
+    if (block.bounding_box !== 'block' || stands.length >= 10) continue
+    const p = new Vec3(block.position.x, block.position.y + 1, block.position.z)
+    const air = bot.blockAt(p)
+    if (!air || air.name !== 'air' || isForbidden(p)) continue
+    const vector = p.offset(.5, .5, .5).minus(origin)
+    const distance = vector.norm()
+    const hit = distance > 0 ? bot.world.raycast(origin, vector.scaled(1 / distance), distance) : null
+    if (!hit) stands.push(blockJson(air))
+  }
+  return [...probes.slice(0, 6), ...blocks.slice(0, 30), ...stands].slice(0, 46)
 }
 
 async function selfCare() {
@@ -868,29 +1224,26 @@ async function selfCare() {
 
 function handleCombatDanger(threat, reason) {
   if (!threat || retreating || eating) return
-  if (activeTask?.state === 'running' && activeTask.task_type !== 'eat') {
-    suspendNavigationTask(
-      `自主生存保护：检测到${reason === 'low_health' ? '低生命值与' : ''}高危生物 ${String(threat.name || threat.mobType || 'unknown').slice(0, 40)}`,
-      threat, reason)
-  }
+  if (activeTask?.state === 'running' && !suspendNavigationTask(
+    `自主生存保护：检测到${reason === 'low_health' ? '低生命值与' : ''}高危生物 ${String(threat.name || threat.mobType || 'unknown').slice(0, 40)}`,
+    threat, reason)) return // Non-navigation actions own the pathfinder until they settle.
   void retreatFromThreat(threat, reason)
 }
 
 function suspendNavigationTask(message, threat = null, reason = 'survival', reconcile = true) {
   if (!resumeInterruptedNavigation || !activeTask || activeTask.state !== 'running'
-      || !RESUMABLE_TYPES.has(activeTask.task_type)) return false
+      || !canPauseNavigation(activeTask, reason)) return false
+  const threatName = navigationThreatName(threat)
   const checkpoint = activeTask.navigation_checkpoint || (bot?.entity?.position
     ? { position: vectorJson(bot.entity.position), reason } : null)
-  bot?.pathfinder?.stop()
-  bot?.clearControlStates()
   activeTask = suspendNavigationRecord(activeTask, {
-    runId: ++taskGeneration, message, reason, checkpoint
+    runId: ++taskGeneration, message, reason, checkpoint, threat: threatName
   })
+  clearTaskMovement(bot)
   persistTasks()
   emit({
     type: 'task_suspended', task: taskStatus(activeTask, false), reason,
-    threat: threat ? String(threat.name || threat.mobType || 'unknown').slice(0, 40) : null,
-    checkpoint
+    threat: threatName, checkpoint
   })
   if (reconcile) reconcileSession()
   return true
@@ -906,7 +1259,7 @@ function nearbySurvivalThreat(radius = combatRadius + 2) {
 }
 
 function tryResumeSuspendedNavigation() {
-  if (!activeTask || activeTask.state !== 'suspended' || !RESUMABLE_TYPES.has(activeTask.task_type)
+  if (!activeTask || activeTask.state !== 'suspended' || !canPauseNavigation(activeTask, activeTask.navigation_interruption?.reason)
       || !bot || state !== 'online' || !sessionReady || retreating || eating || hunting) return false
   const safeHealth = Math.min(20, combatMinimumHealth + 2)
   if (Number(bot.health) < safeHealth || nearbySurvivalThreat()) return false
@@ -918,8 +1271,14 @@ function tryResumeSuspendedNavigation() {
   return true
 }
 
+function clearTaskMovement(client) {
+  if (client?.pathfinder?.setGoal) client.pathfinder.setGoal(null)
+  else client?.pathfinder?.stop()
+  client?.clearControlStates()
+}
+
 async function retreatFromThreat(providedThreat = null, reason = 'threat') {
-  if (!bot?.entity || retreating || eating) return
+  if (!bot?.entity || retreating || eating || hunting || activeTask?.state === 'running') return
   const threat = providedThreat || Object.values(bot.entities)
     .filter(entity => entity.position && (isAttackableHostile(bot, entity) || isRetreatThreat(entity)))
     .sort((left, right) => left.position.distanceTo(bot.entity.position) - right.position.distanceTo(bot.entity.position))[0]
@@ -931,15 +1290,37 @@ async function retreatFromThreat(providedThreat = null, reason = 'threat') {
   const target = new Vec3(x, Math.floor(bot.entity.position.y), z)
   if (isForbidden(target)) return
   retreating = true
-  emit({ type: 'autonomous_retreat', threat: threat.name, reason, target: vectorJson(target) })
+  const client = bot
+  const suspended = activeTask?.state === 'suspended' ? activeTask.run_id : null
+  let timer
   try {
-    await bot.pathfinder.goto(new goals.GoalNear(target.x, target.y, target.z, 2))
+    // The previous navigation watchdog can still clear the pathfinder after
+    // suspension. Wait for its cleanup before handing movement to a new goal.
+    if (taskExecution) await taskExecution
+    if (bot !== client || !sessionReady || sessionDisconnecting || stopping
+        || (suspended !== null && (activeTask?.run_id !== suspended || activeTask.state !== 'suspended'))) return
+    const live = client.entities?.[threat.id]
+    if (!live?.position || live.position.distanceTo(client.entity.position) > 16) return
+    emit({ type: 'autonomous_retreat', threat: live.name, reason, target: vectorJson(target) })
+    await Promise.race([
+      client.pathfinder.goto(new goals.GoalNear(target.x, target.y, target.z, 2)),
+      new Promise((_, reject) => {
+        timer = setTimeout(() => reject(new Error('避险路线超过 6 秒预算')), 6_000)
+        timer.unref?.()
+      })
+    ])
   } catch (error) {
     lastError = `自主避险失败：${safeError(error)}`
   } finally {
-    retreating = false
-    tryResumeSuspendedNavigation()
-    reconcileSession()
+    if (timer) clearTimeout(timer)
+    try {
+      if (bot === client) clearTaskMovement(client)
+    } finally {
+      retreating = false
+      tryResumeSuspendedNavigation()
+      startWaitingTask()
+      reconcileSession()
+    }
   }
 }
 
@@ -1035,7 +1416,8 @@ async function huntForFood() {
 
 function finishTask(runId, ok, message, data = null) {
   if (!activeTask || activeTask.run_id !== runId
-      || !['waiting_for_connection', 'running'].includes(activeTask.state)) return false
+      || !(['waiting_for_connection', 'running'].includes(activeTask.state)
+        || (!ok && activeTask.state === 'suspended'))) return false
   if (taskConnectionTimer) clearTimeout(taskConnectionTimer)
   taskConnectionTimer = null
   activeTaskArgs = null
@@ -1052,22 +1434,34 @@ function finishTask(runId, ok, message, data = null) {
 }
 
 async function runTask(input) {
-  if (retreating || hunting) throw new Error('Bot 正在执行自主生存维护，请稍后重试')
   const taskId = String(input.task_id || `task-${Date.now()}-${++taskSequence}`).slice(0, 80)
   const type = String(input.task_type || '').toLowerCase()
   const args = input.args && typeof input.args === 'object' ? input.args : {}
+  const survival = input.survival_task === true && /^surv-[a-f0-9]{32}-[a-f0-9]{16}$/.test(taskId)
+  if (SURVIVAL_ACTIONS.has(type) && !survival) throw new Error('需要单人存档生存运行授权')
+  if (retreating || hunting || eating) {
+    // Never queue an action behind self-care: the Java bridge may time out
+    // before the task starts and the scheduler must not dispatch it twice.
+    if (survival) return { ok: false, retryable: 'self_care', error: 'Bot 正在避险、进食或捕猎' }
+    throw new Error('Bot 正在执行自主生存维护，请稍后重试')
+  }
+  if (fencedTasks.has(taskId)) throw new Error('该生存任务已被停止')
   if (activeTask?.task_id === taskId) return { ok: true, accepted: false, duplicate: true, task: activeTask }
   if (recentTasks.has(taskId)) return { ok: true, accepted: false, duplicate: true, task: recentTasks.get(taskId) }
   if (['waiting_for_connection', 'running', 'suspended'].includes(activeTask?.state)) throw new Error('已有任务正在执行或等待生存条件恢复')
+  const regions = taskProtectedRegions(args.protected_regions)
+  if (regions.length && type === 'use_item') throw new Error('无明确方块目标的物品使用不能搭配临时禁区')
   const runId = ++taskGeneration
   activeTask = {
     task_id: taskId, task_type: type, run_id: runId, state: 'waiting_for_connection',
     accepted_at_ms: Date.now(), started_at_ms: null,
     requester_id: String(input.requester_id || '').slice(0, 100) || null,
     requester_name: String(input.requester_name || '').slice(0, 100) || null,
-    requester_platform: String(input.requester_platform || '').slice(0, 50) || null
+    requester_platform: String(input.requester_platform || '').slice(0, 50) || null,
+    survival
   }
   activeTaskArgs = args
+  activeTaskRegions = regions
   if (sessionDisconnecting || state === 'disconnecting_idle') {
     pendingSessionExit = {
       code: 'idle_disconnect_superseded',
@@ -1087,16 +1481,18 @@ async function runTask(input) {
 }
 
 function startWaitingTask() {
-  if (!activeTask || activeTask.state !== 'waiting_for_connection' || !bot || state !== 'online' || !sessionReady) return
+  if (taskExecution || retreating || !activeTask || activeTask.state !== 'waiting_for_connection'
+      || !bot || state !== 'online' || !sessionReady) return
   if (taskConnectionTimer) clearTimeout(taskConnectionTimer)
   taskConnectionTimer = null
   const runId = activeTask.run_id
   const type = activeTask.task_type
   const args = activeTaskArgs || {}
+  const executingBot = bot
   activeTask = { ...activeTask, state: 'running', started_at_ms: Date.now() }
   persistTasks()
   emit({ type: 'task_started', task: activeTask })
-  queueMicrotask(async () => {
+  const execution = Promise.resolve().then(async () => {
     let operationResult = null
     try {
       if (type === 'chat') {
@@ -1140,6 +1536,240 @@ function startWaitingTask() {
         await taskDelay(parseInteger(args.milliseconds, 1000, 100, 30000), runId)
       } else if (type === 'eat') {
         if (!await autoEat(true)) throw new Error('背包中没有服务端可安全识别的食物，或当前无需进食')
+      } else if (activeTask.survival && type === 'place_block' && neoForgeNegotiated
+          && ['minecraft:crafting_table', 'minecraft:furnace'].includes(args.item_id)) {
+        const target = new Vec3(finiteCoordinate(args.x, 'x'), finiteCoordinate(args.y, 'y'), finiteCoordinate(args.z, 'z'))
+        assertAllowedTarget(target, args.dimension)
+        // A distant observation is not a license to spend the general travel
+        // timeout approaching a workbench site. Replan from the current area.
+        if (bot.entity.position.distanceTo(target) > 4) {
+          await navigateTask(target, { ...args, tolerance: 2, timeout_seconds: 5 }, runId)
+        }
+        assertTaskActive(runId)
+        if (structureVeto(target, { awarenessAt })) {
+          const refusal = structureVetoAt(target, { awarenessAt })
+          throw new Error(`目标位置属于受保护或高置信人工结构（${refusal?.clause}）`)
+        }
+        operationResult = await requestServerAuthority('survival_place', {
+          task_suffix: activeTask.task_id.slice(-16), station: args.item_id === 'minecraft:crafting_table' ? 0 : 1
+        })
+      } else if (activeTask.survival && SURVIVAL_ACTIONS.has(type)) {
+        // Record the op before dispatch so a re-rank inside this action sees the
+        // same "recent actions" history the model was trained on.
+        recentOps.push(type)
+        while (recentOps.length > 64) recentOps.shift()
+        operationResult = await executeSurvivalAction(bot, type, args, {
+          assertActive: () => assertTaskActive(runId),
+          assertAllowed: assertAllowedTarget,
+          isForbidden,
+          emit,
+          protectedAt: point => structureVeto(point, { awarenessAt }),
+          // Needed so a refused cut can name the real clause (protected vs
+          // structure score vs a nearby door) instead of the generic label.
+          awarenessAt,
+          // Route bookkeeping must not claim a cell the Bot never stood in.
+          untravelled: lastProbeCells,
+          dimension: () => normalizeDimension(bot?.game?.dimension),
+          navigate: async (target, tolerance, seconds = 18, observeProgress, drop, surveyLeg = false, exploreBudgetDistance) => {
+            if (!TERRAIN_TASKS.has(type)) {
+              return navigateTask(target, { tolerance, timeout_seconds: seconds }, runId, observeProgress)
+            }
+            const moves = bot.pathfinder.movements
+            if (!moves) throw new Error('步行路径配置未就绪')
+            const dry = block => terrainLiquid(block) ? 100 : 0
+            const restoreLandings = installDryTerrainLandings(moves)
+            const restoreParkour = surveyLeg && type === 'survey_terrain'
+              ? installExplorationParkour(bot, moves, { isForbidden, minimumHealth: combatMinimumHealth })
+              : () => {}
+            const old = { canDig: moves.canDig, maxDropDown: moves.maxDropDown,
+              infiniteLiquidDropdownDistance: moves.infiniteLiquidDropdownDistance, allow1by1towers: moves.allow1by1towers,
+              scafoldingBlocks: moves.scafoldingBlocks, liquidCost: moves.liquidCost }
+            const previousDrop = moves.getMoveDropDown
+            const ownsDrop = Object.hasOwn(moves, 'getMoveDropDown')
+            const ordinaryLimit = type === 'survey_terrain' ? 4 : 2 // Pathfinder measures to the supporting block.
+            moves.exclusionAreasStep.push(dry)
+            Object.assign(moves, { canDig: false, maxDropDown: ordinaryLimit, infiniteLiquidDropdownDistance: false,
+              allow1by1towers: false, scafoldingBlocks: [], liquidCost: 100 })
+            if (type === 'survey_terrain' && drop) {
+              // Permit exactly the named edge, never a chain of damaging drops.
+              moves.getMoveDropDown = function (node, dir, neighbors) {
+                const { from, to } = drop
+                const allowed = node.x === from.x && node.y === from.y && node.z === from.z
+                  && node.x + dir.x === to.x && node.z + dir.z === to.z
+                  && validDrop(bot, { isForbidden, minimumHealth: combatMinimumHealth, canopyDrop: drop.canopyDrop }, from, to)
+                if (!allowed) return previousDrop.call(this, node, dir, neighbors)
+                this.maxDropDown = from.y - to.y + 1
+                try { return previousDrop.call(this, node, dir, neighbors) }
+                finally { this.maxDropDown = ordinaryLimit }
+              }
+            }
+            try {
+              return await navigateTask(target, { tolerance, timeout_seconds: seconds,
+                exploreLeg: surveyLeg, exploreBudgetDistance,
+                explorationMovement: surveyLeg && type === 'survey_terrain', allowPhysicalUnstuck: false }, runId, observeProgress)
+            } finally {
+              restoreParkour()
+              restoreLandings()
+              Object.assign(moves, old)
+              if (type === 'survey_terrain' && drop) {
+                if (ownsDrop) moves.getMoveDropDown = previousDrop
+                else delete moves.getMoveDropDown
+              }
+              const i = moves.exclusionAreasStep.indexOf(dry)
+              if (i !== -1) moves.exclusionAreasStep.splice(i, 1)
+            }
+          },
+          delay: ms => taskDelay(ms, runId),
+          inventoryDegraded: neoForgeNegotiated,
+          serverAuthority: requestServerAuthority,
+          hasIronMiningTool: type === 'mine_descent' ? async () => {
+            const canMineIron = stack => /^(?:minecraft:)?(?:stone|iron|diamond|netherite)_pickaxe$/
+              .test(stack?.id || stack?.name || '') && stack.count > 0
+            if (!neoForgeNegotiated) return bot.inventory.items().some(canMineIron)
+            // On a modded server the client may not know its inventory, and
+            // periodic awareness can lag a craft or a broken tool. Ask the bag.
+            const bag = await requestServerAuthority('inventory_inspect', {}, 2000)
+            assertTaskActive(runId)
+            return [...(bag.hotbar || []), ...(bag.inventory || [])].some(canMineIron)
+          } : undefined,
+          minimumHealth: combatMinimumHealth,
+          canBreak: automaticNavigationBreakAllowed,
+          // Opt-in learned re-ranker. Off unless MINEASTR_POLICY_SCORER is set;
+          // it only orders cells the rule already approved, and every failure
+          // path keeps the rule's own ordering.
+          policyScorer,
+          recordSurvey: navigationRecorder?.survey,
+          recordCavePath: navigationRecorder?.route,
+          getServerAwareness: () => serverAwareness,
+          estimateDryDetour: type === 'survey_terrain' ? target => estimateDryDetour(bot,
+            new goals.GoalBlock(target.x, target.y, target.z)) : undefined,
+          waterDescent: process.env.MINEASTR_AGENT_WATER_DESCENT === '1',
+          startY: bot.entity?.position?.y,
+          elapsedSeconds: () => Math.round((Date.now() - (activeTask?.started_at_ms || Date.now())) / 1000),
+          recentOps: () => recentOps,
+          terrainMemory: currentTerrainMemory(bot),
+          routeStore: terrainRoutes,
+          routeScope: () => {
+            const run = runIdFromTaskId(activeTask?.task_id)
+            return run ? { world: terrainWorld, run } : null
+          },
+          // stair_exit/cave_exit also need a cutter: when a recorded foothold
+          // is genuinely gone they fall back to a verified upward staircase,
+          // and without this the fallback was skipped and the exit reported
+          // "来路已改变" while the Bot still had a legal way out.
+          // survey_terrain needs it too: a survey that walks into a hole had no
+          // way out and burned the whole survey budget standing at y=55.
+          digSoil: ['soil_staircase', 'mine_descent', 'explore', 'survey_terrain', 'stair_exit', 'cave_exit'].includes(type) ? (target, recheck) => executeHumanAction(bot, 'dig_block', { ...vectorJson(target), dimension: 'minecraft:overworld' }, {
+            inventoryDegraded: neoForgeNegotiated, survival: true, recheck,
+            recordDig: type === 'mine_descent' ? navigationRecorder?.shaftDig : undefined,
+            requireDigAuthority: type === 'survey_terrain' && /_leaves$/.test(bot.blockAt(target)?.name || ''),
+            assertActive: () => assertTaskActive(runId), assertAllowed: assertAllowedTarget,
+            isForbidden, canBreak: automaticNavigationBreakAllowed, awarenessAt, emit,
+            structureVetoThreshold: vetoThreshold(),
+            serverAuthority: requestServerAuthority
+          }) : undefined,
+          digProbeFloor: type === 'soil_staircase' ? (target, recheck, beforeProbeFloorDig) => executeHumanAction(bot,
+            'dig_block', { ...vectorJson(target), dimension: 'minecraft:overworld' }, {
+              inventoryDegraded: neoForgeNegotiated, survival: true, recheck, beforeProbeFloorDig,
+              assertActive: () => assertTaskActive(runId), assertAllowed: assertAllowedTarget,
+              isForbidden, canBreak: automaticNavigationBreakAllowed, awarenessAt, emit,
+              structureVetoThreshold: vetoThreshold(), serverAuthority: requestServerAuthority
+            }) : undefined,
+          placeSurveySupport: type === 'survey_terrain' ? (target, recheck) => executeHumanAction(bot, 'place_block', {
+            ...vectorJson(target), dimension: 'minecraft:overworld', item_id: 'minecraft:dirt'
+          }, {
+            inventoryDegraded: neoForgeNegotiated, survival: true, recheck,
+            assertActive: () => assertTaskActive(runId), assertAllowed: assertAllowedTarget,
+            isForbidden, awarenessAt, emit, structureVetoThreshold: vetoThreshold(),
+            serverAuthority: requestServerAuthority
+          }) : undefined,
+          // A descent can cut a tread the walker then cannot step onto (round
+          // 63: y=32 and y=22 both died on `walk_failed`). Re-placing one block
+          // is the fourth repair rung; without this hook the descent could only
+          // re-cut, never level its own floor.
+          placeSoil: ['mine_descent', 'stair_exit'].includes(type) ? (target) => executeHumanAction(bot, 'place_block', {
+            ...vectorJson(target), dimension: 'minecraft:overworld', item_id: 'minecraft:cobblestone'
+          }, {
+            inventoryDegraded: neoForgeNegotiated, survival: true,
+            assertActive: () => assertTaskActive(runId), assertAllowed: assertAllowedTarget,
+            isForbidden, awarenessAt, emit, structureVetoThreshold: vetoThreshold(),
+            serverAuthority: requestServerAuthority
+          }).then(() => true, () => false) : undefined
+        })
+      } else if (type === 'run_code') {
+        if (!activeTask.survival) throw new Error('需要单人存档生存运行授权')
+        const kbContext = args.kb_context && typeof args.kb_context === 'object' && !Array.isArray(args.kb_context)
+          ? args.kb_context : {}
+        const kbEntries = Array.isArray(kbContext.entries) ? kbContext.entries : []
+        const kbRecipes = kbContext.recipes && typeof kbContext.recipes === 'object' && !Array.isArray(kbContext.recipes)
+          ? kbContext.recipes : {}
+        const kbSources = kbContext.sources && typeof kbContext.sources === 'object' && !Array.isArray(kbContext.sources)
+          ? kbContext.sources : {}
+        const kbSites = Array.isArray(kbContext.known_sites) ? kbContext.known_sites
+          : Array.isArray(kbContext.sites) ? kbContext.sites : []
+        const bareItemName = value => String(value || '').replace(/^minecraft:/, '').toLowerCase()
+        const kb = {
+          query: (query) => {
+            const needle = String(query || '').trim().toLowerCase()
+            if (!needle) return kbEntries.slice(0, 20)
+            return kbEntries.filter(entry => entry && typeof entry === 'object'
+              && [entry.id, entry.name, entry.title, entry.item_id, entry.item, entry.block_id,
+                entry.text, entry.summary, entry.content, entry.description]
+                .some(value => String(value || '').toLowerCase().includes(needle))).slice(0, 20)
+          },
+          recipe_of: (itemId) => kbRecipes[bareItemName(itemId)] ?? kbRecipes[`minecraft:${bareItemName(itemId)}`] ?? null,
+          source_of: (itemId) => kbSources[bareItemName(itemId)] ?? kbSources[`minecraft:${bareItemName(itemId)}`] ?? null,
+          known_sites: () => kbSites.slice()
+        }
+        const humanOptions = {
+          inventoryDegraded: neoForgeNegotiated,
+          survival: true,
+          taskId: activeTask.task_id,
+          assertActive: () => assertTaskActive(runId),
+          assertAllowed: assertAllowedTarget,
+          awarenessAt,
+          isForbidden,
+          canBreak: automaticNavigationBreakAllowed,
+          structureVetoThreshold: vetoThreshold(),
+          treadSupportAt: point => treadSupportCell(bot, point),
+          serverAuthority: requestServerAuthority,
+          emit
+        }
+        operationResult = await executeCodeAction(bot, args, {
+          assertActive: () => assertTaskActive(runId),
+          emit,
+          serverAuthority: requestServerAuthority,
+          kb,
+          delay: ms => taskDelay(ms, runId),
+          lookAt: point => bot.lookAt(point, true),
+          digSoil: (target) => executeHumanAction(bot, 'dig_block', { ...vectorJson(target), dimension: 'minecraft:overworld' }, {
+            ...humanOptions,
+            trackOrePickup: true,
+            selectDigTarget: neoForgeNegotiated
+              ? coords => sendServerAuthority('inventory_select_tool', coords, 2500) : undefined
+          }),
+          humanAction: (action, actionArgs) => executeHumanAction(bot, action, actionArgs, {
+            ...humanOptions,
+            navigate: (target, navigationArgs) => action === 'dig_block'
+              ? navigateDryPickup(target, navigationArgs, runId) : navigateTask(target, navigationArgs, runId)
+          }),
+          workAction: (action, actionArgs) => executeWorkAction(bot, action, actionArgs, {
+            inventoryDegraded: neoForgeNegotiated,
+            survival: true,
+            serverAuthority: requestServerAuthority,
+            navigate: (target, navigationArgs) => navigateTask(target, navigationArgs, runId),
+            assertAllowed: assertAllowedTarget,
+            assertActive: () => assertTaskActive(runId),
+            isForbidden,
+            emit
+          }),
+          navigate: (target, opts = {}) => navigateTask(target, {
+            ...(opts && typeof opts === 'object' ? opts : {}),
+            tolerance: opts?.tolerance,
+            timeout_seconds: opts?.timeout_seconds
+          }, runId),
+          inventoryItems: () => inventorySummary()
+        })
       } else if (type === 'interact_block') {
         const position = new Vec3(finiteCoordinate(args.x, 'x'), finiteCoordinate(args.y, 'y'), finiteCoordinate(args.z, 'z'))
         assertAllowedTarget(position, args.dimension)
@@ -1159,26 +1789,78 @@ function startWaitingTask() {
           emit
         })
       } else if (['farm_tend', 'collect_items', 'interact_entity'].includes(type)) {
+        const survivalPickup = activeTask.survival && type === 'collect_items'
         operationResult = await executeWorkAction(bot, type, args, {
           inventoryDegraded: neoForgeNegotiated,
+          survival: activeTask.survival,
           serverAuthority: requestServerAuthority,
-          navigate: (target, navigationArgs) => navigateTask(target, navigationArgs, runId),
+          dryPickupWalker: survivalPickup,
+          navigate: (target, navigationArgs) => survivalPickup
+            ? navigateDryPickup(target, navigationArgs, runId)
+            : navigateTask(target, navigationArgs, runId),
           assertAllowed: assertAllowedTarget,
           assertActive: () => assertTaskActive(runId),
           isForbidden,
+          takePickupBaseline: survivalPickup ? (item, dimension) => takePickupBaseline(bot,
+            runIdFromTaskId(activeTask.task_id), normalizeDimension(dimension), item) : undefined,
+          recoverPickup: survivalPickup ? (item, dimension) => {
+            const scope = runIdFromTaskId(activeTask.task_id), dim = normalizeDimension(dimension)
+            const assertActive = () => assertTaskActive(runId)
+            const forbidden = point => isForbidden(point, dim)
+            if (item === 'raw_iron') {
+              const client = bot
+              if (!client.pathfinder?.movements) return false
+              const view = { assertActive, isForbidden: forbidden, emit, awarenessAt, minimumHealth: combatMinimumHealth,
+                recordCavePath: navigationRecorder?.route, getServerAwareness: () => serverAwareness,
+                wait: ms => taskDelay(ms, runId) }
+              return tryOrePickupView(client, dim, scope, { ...view,
+                walk: (from, path) => walkCaveLeg(client, from, path, undefined, view) })
+            }
+            return tryPickupStep(bot, item, dim, scope, {
+              isForbidden: forbidden,
+              assertActive,
+              wait: ms => taskDelay(ms, runId),
+              step: point => runPathfinderSegment(bot, new goals.GoalBlock(point.x, point.y, point.z), {
+                assertActive, emit, attempt: 1,
+                deadlineMilliseconds: 1600, watchdogIntervalMilliseconds: 100,
+                stallTimeoutMilliseconds: 1200, actionStallTimeoutMilliseconds: 1200,
+                interactionStallTimeoutMilliseconds: 1200, onRoute: navigationRecorder?.route
+              })
+            })
+          } : undefined,
           emit
         })
       } else if (['equip_best', 'sleep', 'inspect_entity', 'pickup_item', 'craft', 'place_block', 'dig_block'].includes(type)) {
         operationResult = await executeHumanAction(bot, type, args, {
           inventoryDegraded: neoForgeNegotiated,
+          survival: activeTask.survival,
+          // The server's crafting lease is keyed on the task id, and the plugin
+          // does not put it in `args` (it travels as the dispatch id). Without
+          // this the server would refuse the craft as unauthorised.
+          trackOrePickup: type === 'dig_block' && activeTask.survival,
+          // Tool speed may be cached by material; a crosshair hit belongs to
+          // this player position and this block, and must never use that cache.
+          selectDigTarget: type === 'dig_block' && activeTask.survival && neoForgeNegotiated
+            ? coords => sendServerAuthority('inventory_select_tool', coords, 2500) : undefined,
+          taskId: activeTask.task_id,
           serverAuthority: requestServerAuthority,
-          navigate: (target, navigationArgs) => navigateTask(target, navigationArgs, runId),
+          // An approach to a visible resource must not dig a path through glass.
+          navigate: (target, navigationArgs) => activeTask.survival && type === 'dig_block'
+            ? navigateDryPickup(target, navigationArgs, runId) : navigateTask(target, navigationArgs, runId),
           assertAllowed: assertAllowedTarget,
           assertActive: () => assertTaskActive(runId),
           awarenessAt,
+          isForbidden,
           canBreak: automaticNavigationBreakAllowed,
+          structureVetoThreshold: vetoThreshold(),
+          // The task-level cutter is the one that mined its own return treads
+          // (rounds 58 and 61). A survival staircase's own cuts build the
+          // route, so this guard is deliberately not wired into digSoil.
+          treadSupportAt: point => treadSupportCell(bot, point),
           emit
         })
+        if (type === 'dig_block') rememberPickupSource(bot, activeTask.survival ? runIdFromTaskId(activeTask.task_id) : null,
+          normalizeDimension(bot.game?.dimension), operationResult)
       } else if (type === 'use_item') {
         const itemName = String(args.item_name || '').toLowerCase()
         if (!itemName) throw new Error('使用背包物品需要 item_name')
@@ -1207,16 +1889,70 @@ function startWaitingTask() {
       if (operationResult) observation = { ...(observation || {}), operation_result: operationResult }
       finishTask(runId, true, '任务完成', observation)
     } catch (error) {
-      if (error?.code !== 'TASK_CANCELED') finishTask(runId, false, safeError(error))
+      if (error?.code !== 'TASK_CANCELED') {
+        // Keep the action's own machine-readable tags. A classified cave
+        // failure is data the planner acts on ("relocate and try another
+        // mouth"), and collapsing it to a string would force the scheduler back
+        // to matching Chinese prose.
+        const tagged = error?.terminal_hazard ? { action_error: {
+          terminal_hazard: error.terminal_hazard, terrain_position: vectorJson(error.terrain_position)
+        } } : error?.cave_reason ? { action_error: {
+          cave_reason: String(error.cave_reason).slice(0, 32),
+          ...(Number.isFinite(error.cave_nearest) ? { cave_nearest: error.cave_nearest } : {}) } } : null
+        finishTask(runId, false, safeError(error), tagged)
+      }
     } finally {
-      bot?.clearControlStates()
+      executingBot?.clearControlStates()
     }
   })
+  taskExecution = execution
+  const settled = () => {
+    if (taskExecution === execution) taskExecution = null
+    startWaitingTask()
+  }
+  void execution.then(settled, settled)
 }
 
-async function navigateTask(target, args, runId) {
+async function navigateDryPickup(target, args, runId) {
+  assertTaskActive(runId)
+  assertAllowedTarget(target, args.dimension)
+  const client = bot
+  const moves = client?.pathfinder?.movements
+  if (!moves) throw new Error('拾取路径配置未就绪')
+  const point = target.floored()
+  const start = client.entity.position.floored()
+  if (client.entity.isInWater || client.entity.isInLava || terrainLiquid(client.blockAt(start))) {
+    throw new Error('拾取要求从干燥落脚点出发')
+  }
+  const tolerance = parseInteger(args.tolerance, 0, 0, 1)
+  const stances = tolerance && args.pickupPoint ? dryPickupStances(client, args.pickupPoint, {
+    isForbidden: position => isForbidden(position, args.dimension || client.game?.dimension),
+    allowLowerWalk: args.allowLowerWalk === true, awarenessAt
+  }) : []
+  const goal = stances.length
+    ? new goals.GoalCompositeAny(stances.map(p => new goals.GoalBlock(p.x, p.y, p.z)))
+    : tolerance ? new goals.GoalNear(point.x, point.y, point.z, tolerance)
+      : new goals.GoalBlock(point.x, point.y, point.z)
+  // Use a single local segment: no detours, jump recovery or generic navigation fallback.
+  return withDryPickupMovement(moves, () => runPathfinderSegment(client, goal, {
+    assertActive: () => assertTaskActive(runId), emit, attempt: 1,
+    isForbidden: position => isForbidden(position, args.dimension || client.game?.dimension),
+    deadlineMilliseconds: parseInteger(args.timeout_seconds, 4, 1, 4) * 1000,
+    watchdogIntervalMilliseconds: 100, stallTimeoutMilliseconds: 1200,
+    actionStallTimeoutMilliseconds: 1200, interactionStallTimeoutMilliseconds: 1200,
+    sprintPolicy: { enabled: false }, onRoute: navigationRecorder?.route
+  }))
+}
+
+async function navigateTask(target, args, runId, observeProgress) {
   return navigateTo(bot, goals, target, {
-    tolerance: parseInteger(args.tolerance, 2, 1, 8),
+    observeProgress,
+    exploreLeg: args.exploreLeg,
+    exploreBudgetDistance: args.exploreBudgetDistance,
+    explorationMovement: args.explorationMovement === true,
+    allowPhysicalUnstuck: args.allowPhysicalUnstuck,
+    minimumHealth: combatMinimumHealth,
+    tolerance: parseInteger(args.tolerance, 2, 0, 8),
     timeoutMilliseconds: parseInteger(args.timeout_seconds, 0, 0, 900) * 1000 || undefined,
     assertActive: () => assertTaskActive(runId),
     dimension: normalizeDimension(args.dimension || bot?.game?.dimension),
@@ -1225,6 +1961,8 @@ async function navigateTask(target, args, runId) {
     roadNetwork,
     blockAwareness: awarenessAt,
     getServerAwareness: () => serverAwareness,
+    onRoute: navigationRecorder?.route,
+    allowServerUnembed: !activeTask?.survival,
     onCheckpoint: checkpoint => {
       if (!activeTask || activeTask.run_id !== runId) return
       activeTask = { ...activeTask, navigation_checkpoint: checkpoint, updated_at_ms: Date.now() }
@@ -1281,9 +2019,8 @@ function cancelTask() {
   if (taskConnectionTimer) clearTimeout(taskConnectionTimer)
   taskConnectionTimer = null
   activeTaskArgs = null
-  bot?.pathfinder?.stop()
-  bot?.clearControlStates()
   activeTask = { ...activeTask, state: 'canceled', finished_at_ms: Date.now() }
+  clearTaskMovement(bot)
   recentTasks.set(activeTask.task_id, activeTask)
   while (recentTasks.size > 100) recentTasks.delete(recentTasks.keys().next().value)
   persistTasks()
@@ -1308,6 +2045,10 @@ function updateSession(input) {
   }
   serverAwareness = input.server_awareness && typeof input.server_awareness === 'object'
     ? input.server_awareness : {}
+  // Mirror the server tick for the command budget. A missing or non-numeric
+  // value clears it so the budget falls back instead of trusting a stale one.
+  const reportedTick = Number(serverAwareness.tick)
+  serverTickValue = Number.isFinite(reportedTick) && reportedTick >= 0 ? reportedTick : null
   nearbyBlockAwareness = new Map()
   for (const block of Array.isArray(serverAwareness.nearby_blocks) ? serverAwareness.nearby_blocks : []) {
     if (![block?.x, block?.y, block?.z].every(Number.isFinite)) continue
@@ -1409,8 +2150,21 @@ const control = http.createServer(async (request, response) => {
     if (request.url === '/health') return send(response, 200, status())
     if (request.url === '/status') return send(response, 200, status())
     if (request.url === '/observe') return send(response, 200, observe(parseInteger(body.distance, 8, 1, 32)))
+    // Mod-side push sink. Disabled deployments answer 409 so the caller can tell
+    // "feature off" apart from "wrong path", and no state changes either way.
+    if (request.url === '/observation') {
+      if (!richObservation) return send(response, 409, { ok: false, error: 'rich_observation_disabled' })
+      return send(response, 200, { ok: true, ...richObservation.ingestServerPush(body) })
+    }
     if (request.url === '/task') return send(response, 202, await runTask(body))
-    if (request.url === '/cancel') return send(response, 200, cancelTask())
+    if (request.url === '/cancel') {
+      const id = String(body.task_id || '')
+      if (!id) return send(response, 200, cancelTask())
+      if (!/^surv-[a-f0-9]{32}-[a-f0-9]{16}$/.test(id)) throw new Error('无效的生存任务标识')
+      fencedTasks.add(id)
+      if (fencedTasks.size > 256) fencedTasks.delete(fencedTasks.values().next().value)
+      return send(response, 200, { ...(activeTask?.task_id === id ? cancelTask() : { ok: true, canceled: false }), fenced: true })
+    }
     if (request.url === '/companion') return send(response, 200, companionOperation(body))
     if (request.url === '/events') return send(response, 200,
       agentEvents.since(parseInteger(body.since_sequence, 0, 0, Number.MAX_SAFE_INTEGER),

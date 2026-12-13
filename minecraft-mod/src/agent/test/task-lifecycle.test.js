@@ -2,7 +2,25 @@
 
 const assert = require('node:assert/strict')
 const test = require('node:test')
-const { resumeNavigationRecord, suspendNavigationRecord } = require('../task-lifecycle')
+const { canPauseNavigation, navigationThreatName, resumeNavigationRecord, suspendNavigationRecord } = require('../task-lifecycle')
+const { RESUMABLE_TYPES } = require('../task-store')
+
+test('survival explore can pause for danger without permitting replay after reconnect', () => {
+  const explore = { task_id: 'surv-explore', task_type: 'explore', survival: true, state: 'running' }
+  assert.equal(canPauseNavigation(explore, 'dangerous_target'), true)
+  assert.equal(canPauseNavigation(explore, 'low_health'), true)
+  assert.equal(canPauseNavigation(explore, 'connection_interrupted'), false)
+  assert.equal(RESUMABLE_TYPES.has('explore'), false)
+  assert.equal(canPauseNavigation({ ...explore, task_type: 'dig_block' }, 'dangerous_target'), false)
+  assert.equal(navigationThreatName(null), null)
+  const suspended = suspendNavigationRecord(explore, {
+    now: 25, runId: 5, reason: 'dangerous_target', threat: navigationThreatName({ mobType: 'creeper' })
+  })
+  const resumed = resumeNavigationRecord(suspended, { now: 50, runId: 6 })
+  assert.equal(resumed.task_id, 'surv-explore')
+  assert.equal(resumed.navigation_interruption.threat, 'creeper')
+  assert.equal(resumed.navigation_interruption.resumed_at_ms, 50)
+})
 
 test('survival suspension preserves navigation identity and checkpoint', () => {
   const running = {
@@ -32,6 +50,23 @@ test('survival resume allocates a fresh run and keeps the suspended record', () 
   assert.equal(resumed.resumed, true)
   assert.equal(resumed.resumed_at_ms, 400)
   assert.deepEqual(resumed.navigation_checkpoint, suspended.navigation_checkpoint)
+})
+
+test('danger interruption reports the threat and records local navigation resumption', () => {
+  const first = suspendNavigationRecord({ task_id: 'surv-goto', state: 'running' }, {
+    now: 10, runId: 1, reason: 'dangerous_target', threat: 'creeper'
+  })
+  assert.deepEqual(first.navigation_interruption, {
+    reason: 'dangerous_target', threat: 'creeper', suspended_at_ms: 10, resumed_at_ms: null
+  })
+  const resumed = resumeNavigationRecord(first, { now: 20, runId: 2 })
+  assert.equal(resumed.task_id, first.task_id)
+  assert.equal(resumed.navigation_interruption.resumed_at_ms, 20)
+  assert.equal(first.navigation_interruption.resumed_at_ms, null)
+  const disconnected = suspendNavigationRecord({ ...resumed, state: 'running' }, {
+    now: 30, runId: 3, reason: 'connection_interrupted'
+  })
+  assert.equal(resumeNavigationRecord(disconnected, { now: 40, runId: 4 }).navigation_interruption.resumed_at_ms, 20)
 })
 
 test('invalid lifecycle transitions are rejected', () => {

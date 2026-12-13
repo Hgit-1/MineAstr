@@ -50,8 +50,8 @@ npm test
 
 | 组件 | 代码版本 | 最新 Release |
 | --- | --- | --- |
-| AstrBot 插件 | `v0.12.0-dev.2`（`astrbot-plugin/metadata.yaml`） | `v0.11.4` |
-| Minecraft Mod | `0.12.0-dev.3`（`minecraft-mod/gradle.properties`） | `v0.11.5` |
+| AstrBot 插件 | `v0.12.0`（`astrbot-plugin/metadata.yaml`） | [v0.12.0](https://github.com/Hgit-1/mineastr-plugin/releases/tag/v0.12.0) |
+| Minecraft Mod | `0.12.0`（`minecraft-mod/gradle.properties`） | [v0.12.0](https://github.com/Hgit-1/MineAstr/releases/tag/v0.12.0) |
 
 ## AI 制作声明
 

@@ -1,0 +1,32 @@
+{
+  "generated_by": "views/link/link_codec.py",
+  "format": "v1-container",
+  "vectors": {
+    "v2_quick": "mineastr://link/TUwBAgEAAQIDBAUGBwgJCgsMDQ4PoKGio6Slpqeoqaqr4bPzTMEv2qMwHj3p0Knq95UF7woYXRPcW2Z54ae3rEwUwQiUU8myijbWxmcKaOwQVp_fHxtiljZcqP-YTORfBme0-yo9IdlDw4keu1YJRFeEZ3xUAkj9MEyoUi2pIjQMxnJm3i_ZM-8bLf5DfYBCK8uHjEkAo-A6vzMMlRMtmXyl4PBT7FRR6aFobnRYjWiMdDuKDdtA-4FfXRC20UJ5yC2T5FXGsQ",
+    "v2_passphrase": "mineastr://link/TUwBAQEwMTIzNDU2Nzg5Ojs8PT4_cHFyc3R1dnd4eXp7VgPU_Obj37TNME_T3Qn9raIGq72YoX-WMT5h-8hoU3VbpyO2zQifzu3be5frD1n4oKrjh82qUP0khE7c2542UjnaKEPwWw7mMZHOKNUXk-bKpeaa3icl1Js6bSWj3gd5mJ-E3NsB8zEEWpxkmAYnt4pH8YNKeF9qLxby9RyJesrNIBBCtrVAhpos9r0zjmALyMRITCE5yg0yu-2FcjecJ-gZoL7vYg",
+    "v1_quick": "mineastr://link/TUwBAgEAAQIDBAUGBwgJCgsMDQ4PcHFyc3R1dnd4eXp74RSI8Dc-ig2o6KdcbS-m42law9sPGNnSE4GPvWYoeGi5axhqsrIBGrX1xT42e65nLMQ9MY2WqbNo6Ubz-9JJweOryatECKCTemv2sr1SP8RFZ4B0Gmj9g9SkAf3K4JoNHRlTil4",
+    "v1_passphrase": "mineastr://link/TUwBAQEwMTIzNDU2Nzg5Ojs8PT4_oKGio6Slpqeoqaqr_NjBRp0QVFPRZ7XIh9iswGVCueq1ZtF73lp56aqhNcKhXrkp88vlFoQXchvPhoIjPMrj0c7twptYA9r6Orpqxulq28jZyliVv49eRJ_PtY86FQICTvGctcxJU2YSIBwBuSC3v9E"
+  },
+  "payloads": {
+    "v2": {
+      "v": 2,
+      "sid": "survival-1",
+      "name": "生存一服",
+      "host": "mc.example.com",
+      "port": 8765,
+      "path": "/ws",
+      "proto": 2,
+      "digest": "sha256:86af005077a91240",
+      "ts": 1767225600
+    },
+    "v1": {
+      "v": 1,
+      "sid": "legacy",
+      "name": "旧版服务器",
+      "host": "192.168.1.10",
+      "port": 8765
+    },
+    "passphrase_v2": "open-sesame",
+    "passphrase_v1": "legacy-pass"
+  }
+}

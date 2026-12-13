@@ -1,0 +1,77 @@
+<!DOCTYPE html>
+<html lang="zh-CN">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>MineAstr 配对码</title>
+<link rel="stylesheet" href="style.css">
+</head>
+<body>
+<main>
+  <header>
+    <h1>MineAstr 配对码</h1>
+    <p class="lead">
+      在插件页生成配对码，到 MC 服务器输入 <code>/mineastr link &lt;码&gt;</code> 导入；
+      也可以把服务器给的码粘回这里。码里只有认证摘要，没有明文 token。
+    </p>
+  </header>
+
+  <section class="card" id="state-card">
+    <h2>当前端点</h2>
+    <pre id="state">加载中…</pre>
+    <p class="hint" id="migration"></p>
+  </section>
+
+  <section class="card">
+    <h2>生成配对码（插件 → 服务器）</h2>
+    <form id="generate-form" autocomplete="off">
+      <div class="grid">
+        <label>服务器标识 <input name="serverId" value="minecraft" maxlength="64"></label>
+        <label>显示名 <input name="serverName" placeholder="生存一服" maxlength="64"></label>
+        <label>地址 <input name="host" placeholder="mc.example.com" required maxlength="253"></label>
+        <label>端口 <input name="port" type="number" min="1" max="65535" value="8765" required></label>
+        <label>路径 <input name="path" value="/ws" maxlength="128"></label>
+        <label>协议版本 <input name="proto" type="number" min="1" max="255" value="2"></label>
+        <label>认证 token（只取摘要） <input name="token" type="password" placeholder="留空表示不附带认证摘要"></label>
+        <label>配对口令（可选） <input name="passphrase" type="password" placeholder="填写后码需要口令才能解开"></label>
+      </div>
+      <div class="actions">
+        <button type="submit">生成配对码</button>
+        <span class="hint" id="generate-hint"></span>
+      </div>
+    </form>
+    <div class="result" id="generate-result" hidden>
+      <label>配对码 <textarea id="generated-code" readonly rows="4"></textarea></label>
+      <p class="hint" id="generate-note"></p>
+      <p class="warn" id="unencrypted-warning" hidden></p>
+      <p class="warn" id="reach-warning" hidden></p>
+      <button type="button" id="copy-code">复制</button>
+    </div>
+  </section>
+
+  <section class="card">
+    <h2>导入配对码（服务器 → 插件）</h2>
+    <form id="import-form" autocomplete="off">
+      <label>配对码 <textarea name="code" rows="4" placeholder="mineastr://link/…" required></textarea></label>
+      <label>配对口令（如果生成时设置过） <input name="passphrase" type="password"></label>
+      <div class="actions"><button type="submit">导入并保存</button></div>
+    </form>
+    <div class="result" id="import-result" hidden>
+      <p id="import-summary"></p>
+      <pre id="import-detail"></pre>
+    </div>
+  </section>
+
+  <section class="card">
+    <h2>格式与威胁模型</h2>
+    <ul>
+      <li>码以 <code>mineastr://link/</code> 开头，内容是 zlib 压缩 + AES-256-GCM 加密的 JSON。</li>
+      <li>字段：<code>v</code>（结构版本）、<code>sid</code>、<code>name</code>、<code>host</code>、<code>port</code>、<code>path</code>、<code>proto</code>、可选 <code>digest</code>、<code>ts</code>。</li>
+      <li>填了口令时用 PBKDF2-HMAC-SHA256 派生密钥；不填口令时用码内公开盐派生「速配」密钥，只保证完整性和格式校验。</li>
+      <li>码被截图外传时，别人能看到服务器地址、端口、显示名与 token 摘要；看不到 token 原文，也无法伪造一个能通过认证标签的新码。</li>
+    </ul>
+  </section>
+</main>
+<script src="app.js"></script>
+</body>
+</html>

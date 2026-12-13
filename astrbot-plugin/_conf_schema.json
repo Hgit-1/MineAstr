@@ -197,6 +197,12 @@
     "hint": "每个原子动作结束后重新观察并选择下一个可验证动作；不后台执行不可逆操作。",
     "default": true
   },
+  "survival_ai_mode": {
+    "description": "自动生存 AI 决策模式",
+    "type": "string",
+    "hint": "off=从不调用模型；skill=仅单技能选择；graph=仅整图规划；code=仅受限代码动作；auto=依次尝试 skill→graph→code，全部失败才用本地规则。环境变量 MINEASTR_SURVIVAL_AI_MODE 优先，旧 MINEASTR_AI_SKILL_SELECT 次之。",
+    "default": "auto"
+  },
   "agent_companion_chat_min_seconds": {
     "description": "主动对话最短间隔",
     "type": "int",

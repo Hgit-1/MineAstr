@@ -227,6 +227,48 @@ patchFile('index.js', [[
 ], [
   'nextPoint.toBreak.length > 0 || nextPoint.toPlace.length > 0',
   'nextPoint.toBreak.length > 0 || nextPoint.toPlace.length > 0 || nextPoint.toUse.length > 0'
+], [
+  `    let nextPoint = path[0]
+    const p = bot.entity.position
+`,
+  `    let nextPoint = path[0]
+    const p = bot.entity.position
+    // MineAstr: keep the selected ordinary ascent until a real grounded landing.
+    const step = bot.pathfinder.mineastrAutoJump
+    if (stopPathing && step?.active) return stop()
+    if (step?.advance(nextPoint, stateGoal)) return
+`
+], [
+  `    if (bot.entity.isInWater) {
+      bot.setControlState('jump', true)
+      bot.setControlState('sprint', false)
+    } else if (stateMovements.allowSprinting && physics.canStraightLine(path, true)) {`,
+  `    // Only the actual walking executor can queue the next tick's input. A
+    // separate physics listener would compete with the jump reset above.
+    if (!stopPathing && step?.start(nextPoint, stateGoal)) return
+    if (!stopPathing && step?.holdStockJump(nextPoint)) return
+    if (bot.entity.isInWater) {
+      bot.setControlState('jump', true)
+      bot.setControlState('sprint', false)
+    } else if (stateMovements.allowSprinting && physics.canStraightLine(path, true)) {`
 ]])
+
+// Stock dig(block, true) looks back at the centre even when only a corner
+// is exposed. Keep its vanilla inputs, timing, acknowledgement and cancellation;
+// only replace the aim/packet face for a freshly validated physical contact.
+const miner = path.join(root, '..', 'mineflayer')
+if (JSON.parse(fs.readFileSync(path.join(miner, 'package.json'), 'utf8')).version !== '4.37.1') {
+  throw new Error('Unexpected Mineflayer version for exact dig aim')
+}
+const digging = path.join(miner, 'lib/plugins/digging.js')
+const digBranch = '      if (digFace?.x || digFace?.y || digFace?.z) {'
+const exactAim = `      if (digFace?.mineastrContact) {
+        const { point, face, recheck } = digFace.mineastrContact
+        if (!Number.isInteger(face) || face < 0 || face > 5 || !recheck()) throw new Error('Invalid dig contact')
+        await bot.lookAt(point, forceLook)
+        if (!recheck()) throw new Error('Dig contact changed before attack')
+        bot.targetDigFace = face
+      } else if (digFace?.x || digFace?.y || digFace?.z) {`
+fs.writeFileSync(digging, replaceOnce(fs.readFileSync(digging, 'utf8'), digBranch, exactAim, digging))
 
 process.stdout.write(`MineAstr pathfinder patch ready (${expectedVersion})\n`)

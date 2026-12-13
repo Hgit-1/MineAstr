@@ -38,6 +38,10 @@ run/
 # OS
 Thumbs.db
 .DS_Store
+
+# Round driver / service runtime state.
+# Persisted inside the worktree on purpose: /tmp is tmpfs and a reboot wipes it.
+runtime-state/
 template/helloworld-master/LICENSE
 template/helloworld-master/main.py
 template/helloworld-master/README.md

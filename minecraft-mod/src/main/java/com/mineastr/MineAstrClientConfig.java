@@ -35,6 +35,17 @@ public final class MineAstrClientConfig {
                     "建议保持较低数值，避免暴露过多画面细节。")
             .defineInRange("screenshotMaxHeight", 720, 36, 2160);
 
+    /** Minimum vanilla client brightness for actual recorded game frames (not an export filter). */
+    public static final ModConfigSpec.DoubleValue RECORDING_GAMMA = BUILDER
+            .comment("画面录制时 Minecraft 原生亮度的下限。1.0 为明亮，0.0 保持玩家亮度。",
+                    "仅用于录制画面的渲染，不改变存档光照、服务器状态或普通游戏亮度。")
+            .defineInRange("recordingGamma", 1.0, 0.0, 1.0);
+
+    public static final ModConfigSpec.DoubleValue RECORDING_VIDEO_GAMMA = BUILDER
+            .comment("真实录制画面的伽马校正，默认 1.5 使洞穴暗部更易看清。设为 1.0 保持原始像素亮度。",
+                    "仅用于保存的视频帧，不改变游戏亮度或方块光照。")
+            .defineInRange("recordingVideoGamma", 1.5, 1.0, 2.0);
+
     public static final ModConfigSpec.DoubleValue SCREENSHOT_JPEG_QUALITY = BUILDER
             .comment(
                     "截图 JPEG 质量，范围 0.10 到 0.95。",

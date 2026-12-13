@@ -52,7 +52,7 @@
 .\gradlew.bat -PserverEntitySpikeOnly=true test runGameTestServer packageServerEntitySpike
 ```
 
-`packageServerEntitySpike` 依赖单元测试及 GameTest 服务端，通过后生成 `build/distributions/mineastr-0.12.0-dev.3-entity-spike.zip`。实验构建不运行 npm、不打包 Node runtime；普通 `build` 的 MineFlayer 打包路径保持不变。GameTest 源码不进入安装 JAR。
+`packageServerEntitySpike` 依赖单元测试及 GameTest 服务端，通过后生成 `build/distributions/mineastr-0.12.0-entity-spike.zip`。实验构建不运行 npm、不打包 Node runtime；普通 `build` 的 MineFlayer 打包路径保持不变。GameTest 源码不进入安装 JAR。
 
 测试覆盖：区域解析/全体积边界、禁区相交、有限导航/距离/高度预算；GameTest 中的真实实体生成、物品转移、观察、挖掘/放置、取消保护事件、实际移动、停止、NBT 序列化重载和原生背包恢复。
 

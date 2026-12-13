@@ -154,6 +154,24 @@ final class MineAstrActivityDataTest {
     }
 
     @Test
+    void naturalRockFamiliesAreNotMistakenForConstruction() {
+        // Round 52: a descent stopped at y=49 because andesite and stone scored
+        // as "structure" walls. Natural rock must never count as built, while
+        // the polished/chiseled variants of the same families still do.
+        for (String natural : new String[]{"minecraft:andesite", "minecraft:diorite",
+                "minecraft:granite", "minecraft:tuff", "minecraft:deepslate",
+                "minecraft:copper_ore", "minecraft:deepslate_copper_ore",
+                "minecraft:raw_copper", "minecraft:iron_ore"}) {
+            assertFalse(MineAstrTools.isLikelyConstructed(natural), natural + " is natural rock");
+        }
+        for (String built : new String[]{"minecraft:polished_andesite", "minecraft:polished_diorite",
+                "minecraft:polished_granite", "minecraft:chiseled_stone_bricks",
+                "minecraft:copper_block", "minecraft:cut_copper"}) {
+            assertTrue(MineAstrTools.isLikelyConstructed(built), built + " is a built material");
+        }
+    }
+
+    @Test
     void legacyActivityNbtLoadsWithEmptyFeatureAggregates() throws Exception {
         long now = 1_800_000_000_000L;
         CompoundTag root = new CompoundTag();

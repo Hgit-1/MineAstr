@@ -349,9 +349,13 @@ class MainHelperTests(unittest.IsolatedAsyncioTestCase):
 
         await plugin.mineastr_submit_agent_task(
             event, "farm_tend", x=10, y=64, z=20, radius=99, max_count=99,
-            pickup_timeout_seconds=999, confirm_irreversible=True,
+            pickup_timeout_seconds=999, crop_id="wheat", keep_count=8,
+            protected_regions_json='[["minecraft:overworld",1,60,2,4,80,7]]', confirm_irreversible=True,
         )
         self.assertEqual("farm_tend", calls[-1][1])
+        self.assertEqual("minecraft:wheat", calls[-1][2]["crop_id"])
+        self.assertEqual(8, calls[-1][2]["keep_count"])
+        self.assertEqual([["minecraft:overworld", 1, 60, 2, 4, 80, 7]], calls[-1][2]["protected_regions"])
         self.assertEqual(8, calls[-1][2]["radius"])
         self.assertEqual(64, calls[-1][2]["max_count"])
         self.assertEqual(120, calls[-1][2]["pickup_timeout_seconds"])
