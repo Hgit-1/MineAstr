@@ -17,7 +17,7 @@ import aiohttp
 from astrbot.api import logger
 
 
-KNOWLEDGE_DIR = Path("data") / "mineastr" / "knowledge"
+KNOWLEDGE_DIR = Path("data") / "plugin_data" / "astrbot_plugin_mineastr" / "knowledge"
 KNOWLEDGE_CATEGORIES = ("mods", "items", "blocks", "entities", "fluids", "recipes")
 MODRINTH_API = "https://api.modrinth.com/v2"
 USER_AGENT = "MineAstr/0.10.8 (https://github.com/Hgit-1/MineAstr)"

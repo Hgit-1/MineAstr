@@ -10,7 +10,7 @@ from typing import Any
 from astrbot.api import logger
 
 
-DATA_ROOT = Path("data") / "mineastr" / "worldmind"
+DATA_ROOT = Path("data") / "plugin_data" / "astrbot_plugin_mineastr" / "worldmind"
 SAFE_ACTIONS = {
     "wait", "look_at", "goto", "goto_waypoint", "follow_player", "interact_block", "interact_entity",
     "container_inspect", "furnace_inspect", "eat", "equip_best", "sleep", "inspect_entity",

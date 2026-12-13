@@ -1,18 +1,19 @@
 """Persistent scheduler for opt-in singleplayer survival runs."""
 import asyncio
 import json
-import logging
 import os
 import time
 import uuid
 from pathlib import Path
 from typing import Any
 
+from astrbot.api import logger
+
 from . import cave_pickup_proof, iron_policy, mining_probe, survival_planner
 
 from .task_graph import COORDINATE_ACTIONS, MILESTONES, PlanError, evaluate, observed_targets, parse_plan
 
-STATE_PATH = Path("data/mineastr/survival/runs.json")
+STATE_PATH = Path("data/plugin_data/astrbot_plugin_mineastr/survival/runs.json")
 GOAL_TITLE = "击败末影龙并返回主世界"
 GOAL = {"kind": "milestone", "mark": "returned_home"}
 TERMINAL = {"stopped", "completed"}
@@ -288,7 +289,7 @@ class SurvivalRunner:
         event = {"phase": phase, "tick": run.get("tick_ms"), **{k: v for k, v in fields.items() if v is not None}}
         events = [*run.get("cave_events", []), event][-24:]
         run["cave_events"] = events
-        logging.getLogger(__name__).info("mineastr cave search: %s", json.dumps(event, ensure_ascii=False))
+        logger.info("mineastr cave search: %s", json.dumps(event, ensure_ascii=False))
         return event
 
     def _public(self, run):
@@ -488,11 +489,11 @@ class SurvivalRunner:
             if run["state"] == "running":
                 self._update(run, state="blocked", reason=str(exc))
         except (OSError, RuntimeError) as exc:
-            logging.exception("Survival transport or evidence failure")
+            logger.exception("Survival transport or evidence failure")
             if run["state"] == "running":
                 self._update(run, reason=f"连接或证据暂不可用；保留检查点，等待重新核对 ({type(exc).__name__})")
         except Exception as exc:
-            logging.exception("Survival scheduler error")
+            logger.exception("Survival scheduler error")
             if run["state"] == "running":
                 self._update(run, state="blocked", reason=f"调度器异常 {type(exc).__name__}: {str(exc)[:180]}")
         return WAITING_INTERVAL
@@ -928,7 +929,7 @@ class SurvivalRunner:
             for key, field in (("terrain_iron", "terrain_iron_target"), ("stair_stone", "stair_stone_target")):
                 if field in run and key not in nearby:
                     face = run.pop(field)
-                    logging.info("Terrain face rejected by server (run %s; face=%s; server=%s)",
+                    logger.info("Terrain face rejected by server (run %s; face=%s; server=%s)",
                                  run["run_id"], face, checked.get("blocks", {}).get(key))
             if run.get("terrain_route") == "cave":
                 # JavaScript reports a first-hit wall face; only the server can
@@ -972,7 +973,7 @@ class SurvivalRunner:
             # pass. Do not replace it with a coal-only proposal and exit.
             if (run.get("terrain_route") == "mine" and run.get("terrain_stop_reason") == "iron_visible"
                     and not any(n["id"] == "tools_raw_iron" for n in (starter or {}).get("nodes", []))):
-                logging.info("Mine descent reported iron but no eligible dig remained (run %s; confirmed=%s; rejected=%s)",
+                logger.info("Mine descent reported iron but no eligible dig remained (run %s; confirmed=%s; rejected=%s)",
                              run["run_id"], "terrain_iron" in nearby,
                              "terrain_iron" in nearby and "terrain_iron" not in candidates)
             if starter is None and not pack_pending:

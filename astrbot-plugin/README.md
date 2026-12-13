@@ -6,11 +6,14 @@
 
 **让玩家在 Minecraft 聊天栏里直接和 AstrBot 对话。** 玩家可以问「现在谁在线？」或「这个整合包里铁镐怎么做？」，机器人能调用服务器工具查询，再把回答发回游戏。
 
-**v0.12.0** · [下载插件 ZIP](https://github.com/Hgit-1/mineastr-plugin/releases/download/v0.12.0/astrbot_plugin_mineastr-v0.12.0.zip) · [下载配套模组 JAR](https://github.com/Hgit-1/MineAstr/releases/download/v0.12.0/mineastr-0.12.0.jar) · [完整安装指南](https://github.com/Hgit-1/MineAstr#快速开始)
+**v0.12.1** · [下载插件 ZIP](https://github.com/Hgit-1/mineastr-plugin/releases/download/v0.12.1/astrbot_plugin_mineastr-v0.12.1.zip) · [下载配套模组 JAR](https://github.com/Hgit-1/MineAstr/releases/download/v0.12.1/mineastr-0.12.1.jar) · [完整安装指南](https://github.com/Hgit-1/MineAstr#快速开始)
 
 适用版本为 AstrBot 4.16 及以上的 4.x 版本、Minecraft 1.21.1 和 NeoForge 21.1.219。插件负责接收消息，游戏端的模组负责连接和查询。搭建时两端都要安装。
 
 ## 安装
+
+> [!NOTE]
+> 从 v0.12.0 升级时，请先停止 AstrBot 并备份数据。需要沿用旧数据时，将 AstrBot 的 `data/mineastr/` 中的 `survival/`、`companion_sessions.json`、`knowledge/`、`worldmind/`、`screenshots/` 和 `link/` 复制到 `data/plugin_data/astrbot_plugin_mineastr/`，保持目录结构。跳过不存在的项目，避免覆盖已有数据。首次安装可跳过这一步。
 
 1. 确认 AstrBot 已配置可用的聊天模型。在管理面板上传插件 ZIP，启用 **MineAstr Minecraft 群聊桥接**。
 2. 打开 **消息平台 → Minecraft 群聊桥接**。插件默认自动创建并启用 `minecraft` 平台，无需重复添加。
@@ -130,9 +133,9 @@ AI 玩家登录游戏后才能执行动作。Mod 可为同机 Bot 提供限定 N
 
 例如「别砍我院子里的树」可以给本次 Agent 任务附加临时保护区域。`protected_regions_json` 是最多 8 个长方体的 JSON 数组，例如 `[["minecraft:overworld",10,60,-4,18,80,3]]`，两个角坐标均包含在内。院子边界不明确时先确认坐标；同一请求拆成多个会移动或修改世界的任务时，每个任务都应带上相同的区域。临时区域只对相应任务生效，并与管理员预设的禁区叠加。
 
-WorldMind 默认开启同步；`worldmind_sync_seconds` 默认 300。若要让模型辅助整理示范，可配置 `worldmind_provider_id`；留空或模型失败时使用确定性编译器。服务端的 `enablePassiveSkillLearning` 默认关闭，服主启用前必须更新数据告知。原始服务端数据位于世界目录 `data/mineastr/worldmind/snapshot.json`，插件候选技能位于 AstrBot 的 `data/mineastr/worldmind/<server_id>/skills.json`。
+WorldMind 默认开启同步；`worldmind_sync_seconds` 默认 300。若要让模型辅助整理示范，可配置 `worldmind_provider_id`；留空或模型失败时使用确定性编译器。服务端的 `enablePassiveSkillLearning` 默认关闭，服主启用前必须更新数据告知。原始服务端数据位于世界目录 `data/plugin_data/astrbot_plugin_mineastr/worldmind/snapshot.json`，插件候选技能位于 AstrBot 的 `data/plugin_data/astrbot_plugin_mineastr/worldmind/<server_id>/skills.json`。
 
-陪伴模式将“高层自然语言目标”与“单个可验证动作”分开：模型先调用 `mineastr_manage_companion start/update`，再逐步观察并提交原子任务。原子动作保持串行，主动聊天使用独立循环，因此行走或等待熔炉时仍可以对话。主动发言始终用系统广播显示名，不占用 Agent `chat` 任务槽。会话状态原子保存在 `data/mineastr/companion_sessions.json`，只保留服务器 ID、玩家名、目标、时间和最近动作摘要。
+陪伴模式将“高层自然语言目标”与“单个可验证动作”分开：模型先调用 `mineastr_manage_companion start/update`，再逐步观察并提交原子任务。原子动作保持串行，主动聊天使用独立循环，因此行走或等待熔炉时仍可以对话。主动发言始终用系统广播显示名，不占用 Agent `chat` 任务槽。会话状态原子保存在 `data/plugin_data/astrbot_plugin_mineastr/companion_sessions.json`，只保留服务器 ID、玩家名、目标、时间和最近动作摘要。
 
 新的 `container_inspect` / `container_transfer` / `container_deposit` / `furnace_inspect` / `furnace_process` 任务返回操作前后数量证据。NeoForge 动态物品组件会话由服务端权威背包通道执行，不再依赖 Mineflayer 猜测槽位；未知 Mod GUI 仍不会被猜测点击。会消耗或搬动物品的任务只在玩家明确确认后允许 `confirm_irreversible=true`。容器摘要只在当次工具结果中提供，不写入任务持久化、Agent 事件历史或 RAG。
 
@@ -180,7 +183,7 @@ MineAstr Mod 0.8 可推送 `player_join`、`player_leave`、`player_death` 和 `
 2. 把 Minecraft 平台适配器的 `knowledge_embedding_provider_id` 设为该 ID。
 3. 确保 Mod 侧 `enableKnowledgeScan = true`，然后重启服务器和适配器。
 
-插件会在 `data/mineastr/knowledge/<server_id>/snapshot.json` 原子替换本地快照，并自动维护 `MineAstr-<server_id>` 知识库。每 60 秒检查一次 manifest，只在内容哈希变化时重新拉取；Minecraft 断线后保留上一份快照与 RAG 文档。
+插件会在 `data/plugin_data/astrbot_plugin_mineastr/knowledge/<server_id>/snapshot.json` 原子替换本地快照，并自动维护 `MineAstr-<server_id>` 知识库。每 60 秒检查一次 manifest，只在内容哈希变化时重新拉取；Minecraft 断线后保留上一份快照与 RAG 文档。
 
 schema v3 将来源分为 `authoritative > verified > reference > unverified`，并使用 `observed/admin_confirmed/player_confirmed/unreviewed/ai_unconfirmed` 状态。运行时注册表与配方决定精确 ID/物品/配方，管理员覆盖决定服务器命名与别名；低优先级冲突仍保留为带来源的补充材料。覆盖保存在每服务器 `overrides.json`，以临时文件原子替换。
 
@@ -205,7 +208,7 @@ Modrinth 补充只抓取项目元数据、项目声明的 Wiki/docs 和 GitHub R
 
 Minecraft Mod 提供 `enablePrivacyNotice`、`privacyNoticeText` 和 `privacyNoticeVersion` 作为可配置简要告知，并提供 `/mineastr privacy`、活动统计退出/删除和独立的 `/mineastr learning optout`。服主应把完整政策放入服规或官网，至少说明：运营者联系方式、AI 玩家 Bot、普通聊天与公开事件转发、活动区块、周边方块聚合特征、可选设备交互/容器差量学习、路径点、截图/背包/位置工具、用途与期限、实际 AI 和 Embedding 服务商及数据所在地、未成年人规则，以及查阅、更正、删除和撤回渠道。设备学习默认关闭；如不需要采集，可保持 `enablePassiveSkillLearning=false`。
 
-若无法确认第三方模型是否留存、用于训练或跨境处理数据，建议使用本地模型/Embedding，或关闭 `server_site_sync_enabled`、`activity_region_sync_enabled` 和相应 Mod 功能。应限制 `data/mineastr/knowledge/`、`data/mineastr/screenshots/` 及备份的访问权限，并为删除请求、备份清理和泄露通知建立实际流程。
+若无法确认第三方模型是否留存、用于训练或跨境处理数据，建议使用本地模型/Embedding，或关闭 `server_site_sync_enabled`、`activity_region_sync_enabled` 和相应 Mod 功能。应限制 `data/plugin_data/astrbot_plugin_mineastr/knowledge/`、`data/plugin_data/astrbot_plugin_mineastr/screenshots/` 及备份的访问权限，并为删除请求、备份清理和泄露通知建立实际流程。
 
 连接必须更换默认 Token。跨机器传输建议通过可信 TLS 反向代理提供 `wss://`；不要直接把无 TLS 的监听端口暴露到公网。
 
@@ -230,7 +233,7 @@ Minecraft Mod 提供 `enablePrivacyNotice`、`privacyNoticeText` 和 `privacyNot
 - 或者玩家对机器人说：“我的建筑建好啦”“帮我看看这个建筑”“我这里好像不对”“这边怎么样”。
 - AstrBot 默认把截图目标设为当前发言玩家。
 - 如果该玩家安装了 MineAstr 客户端 Mod，客户端会按 `mineastr-client.toml` 中的 `screenshotMode` 处理。
-- 默认 `ASK` 模式下，玩家点击「仅本次发送」后，工具会把图片保存到 `data/mineastr/screenshots/`，并把文件路径、尺寸、玩家名和时间返回给模型。
+- 默认 `ASK` 模式下，玩家点击「仅本次发送」后，工具会把图片保存到 `data/plugin_data/astrbot_plugin_mineastr/screenshots/`，并把文件路径、尺寸、玩家名和时间返回给模型。
 - 如果当前 AstrBot 工具链支持 MCP 图片结果，插件还会把截图作为图片内容返回给支持视觉理解的模型；不支持时仍返回文本摘要和文件路径。
 - 插件会对同一目标玩家的截图请求做 10 秒冷却；冷却期内再次调用会直接返回“截图请求过于频繁”。
 - 截图请求全程使用异步 `await` 等待 Minecraft 返回结果，默认最多等待 30 秒；超时会返回“请求截图超时，客户端未响应”。

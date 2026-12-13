@@ -265,7 +265,7 @@ def main(argv: list[str] | None = None) -> int:
     parser = argparse.ArgumentParser(description="MineAstr 配对码页面")
     parser.add_argument("--port", type=int, default=DEFAULT_PORT)
     parser.add_argument("--host", default="127.0.0.1")
-    parser.add_argument("--store", default=None, help="端点配置路径，默认 data/mineastr/link/endpoint.json")
+    parser.add_argument("--store", default=None, help="端点配置路径，默认 data/plugin_data/astrbot_plugin_mineastr/link/endpoint.json")
     parser.add_argument("--open", action="store_true", help="启动后用默认浏览器打开")
     parser.add_argument("--probe-ip", default=None,
                         help="演示用：假定公网 IP 探测返回该地址，不访问网络")

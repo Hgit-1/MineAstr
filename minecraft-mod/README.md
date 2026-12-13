@@ -2,7 +2,7 @@
 
 在游戏里用 `@AstrBot` 提问，让机器人查询在线玩家、背包和当前整合包的合成配方。支持单人世界和独立服务器。
 
-**v0.12.0** · [下载模组 JAR](https://github.com/Hgit-1/MineAstr/releases/download/v0.12.0/mineastr-0.12.0.jar) · [下载 AstrBot 插件 ZIP](https://github.com/Hgit-1/mineastr-plugin/releases/download/v0.12.0/astrbot_plugin_mineastr-v0.12.0.zip) · [从零开始安装](../README.md#快速开始)
+**v0.12.1** · [下载模组 JAR](https://github.com/Hgit-1/MineAstr/releases/download/v0.12.1/mineastr-0.12.1.jar) · [下载 AstrBot 插件 ZIP](https://github.com/Hgit-1/mineastr-plugin/releases/download/v0.12.1/astrbot_plugin_mineastr-v0.12.1.zip) · [从零开始安装](../README.md#快速开始)
 
 [游戏命令](#命令) · [截图授权](#客户端截图配置) · [网络设置](#跨机器部署) · [AI 玩家](#服务端托管-ai-玩家-agent) · [故障排查](#故障排查)
 

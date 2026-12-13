@@ -544,4 +544,4 @@ def migrate_legacy_store(path) -> dict:
 
 
 def endpoint_store_path(root) -> Path:
-    return Path(root) / "data" / "mineastr" / "link" / "endpoint.json"
+    return Path(root) / "data" / "plugin_data" / "astrbot_plugin_mineastr" / "link" / "endpoint.json"

@@ -9,7 +9,7 @@ from typing import Any, Callable
 from astrbot.api import logger
 
 
-STATE_PATH = Path("data") / "mineastr" / "companion_sessions.json"
+STATE_PATH = Path("data") / "plugin_data" / "astrbot_plugin_mineastr" / "companion_sessions.json"
 # 不可逆动作按「改世界」与「动资源」两类各自限流。两组都要求确认，
 # 但预算分开计数，否则挖一格土会挤掉一次熔炼的额度。
 WORLD_CHANGE_ACTIONS = {"farm_tend", "interact_entity", "place_block", "dig_block"}

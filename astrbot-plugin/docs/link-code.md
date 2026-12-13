@@ -212,7 +212,7 @@ mineastr://link/TUwBAgEAAQIDBAUGBwgJCgsMDQ4PcHFyc3R1dnd4eXp74RSI8Dc-ig2o6KdcbS-m
 
 * 生成码：填 sid/显示名/host/端口/路径/协议/token/口令。token 只以摘要
   进入码，页面在响应里只回显摘要。
-* 导入码：粘贴 + 可选口令，服务端解密后写入 `data/mineastr/link/endpoint.json`，
+* 导入码：粘贴 + 可选口令，服务端解密后写入 `data/plugin_data/astrbot_plugin_mineastr/link/endpoint.json`，
   并在页面上显示摘要、指纹、是否从 v1 升级、备份文件名。
 * 公网可达性提示：生成时调用 `detect_public_ip`，依次尝试
   `api.ipify.org` / `ifconfig.me` / `icanhazip.com`，2 秒超时。失败、超时、

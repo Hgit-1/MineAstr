@@ -55,9 +55,9 @@ MINEASTR_EXTERNAL_HINT_KEYWORDS = (
     "minecraft服务器",
     "我的世界",
 )
-SCREENSHOT_DIR = Path("data") / "mineastr" / "screenshots"
+SCREENSHOT_DIR = Path("data") / "plugin_data" / "astrbot_plugin_mineastr" / "screenshots"
 MAX_SCREENSHOT_SAVE_BYTES = 2 * 1024 * 1024
-MINEASTR_VERSION = "0.12.0"
+MINEASTR_VERSION = "0.12.1"
 MINECRAFT_PLATFORM_TYPE = "minecraft"
 MINECRAFT_PLATFORM_ID = "minecraft"
 
@@ -237,7 +237,7 @@ class MineAstrPlugin(Star):
         payload = await request.json()
         if not isinstance(payload, dict):
             return error_response("请求必须为 JSON 对象", status_code=400)
-        status, data = service.generate(payload)
+        status, data = await asyncio.to_thread(service.generate, payload)
         return json_response(data, status_code=status)
 
     async def _link_page_import(self):

@@ -8,14 +8,14 @@
 
 [安装指南](#快速开始) · [常见问题](#常见问题) · [AI 玩家](#让机器人进入世界) · [更新说明](https://github.com/Hgit-1/MineAstr/releases) · [反馈问题](https://github.com/Hgit-1/MineAstr/issues)
 
-## 下载 v0.12.0
+## 下载 v0.12.1
 
 搭建服务需要下面两个文件。**如果你只是加入已接入 MineAstr 的服务器，直接进服聊天即可。** 想让机器人看你的游戏画面时，才需要在自己的客户端安装模组。
 
 | 下载 | 安装位置 | 版本要求 |
 | --- | --- | --- |
-| [Minecraft 模组 · JAR](https://github.com/Hgit-1/MineAstr/releases/download/v0.12.0/mineastr-0.12.0.jar) | 独立服务端或单人游戏实例的 `mods/` 目录 | Minecraft 1.21.1，NeoForge 21.1.219 |
-| [AstrBot 插件 · ZIP](https://github.com/Hgit-1/mineastr-plugin/releases/download/v0.12.0/astrbot_plugin_mineastr-v0.12.0.zip) | 在 AstrBot 管理面板中上传安装 | AstrBot 4.16 及以上的 4.x 版本 |
+| [Minecraft 模组 · JAR](https://github.com/Hgit-1/MineAstr/releases/download/v0.12.1/mineastr-0.12.1.jar) | 独立服务端或单人游戏实例的 `mods/` 目录 | Minecraft 1.21.1，NeoForge 21.1.219 |
+| [AstrBot 插件 · ZIP](https://github.com/Hgit-1/mineastr-plugin/releases/download/v0.12.1/astrbot_plugin_mineastr-v0.12.1.zip) | 在 AstrBot 管理面板中上传安装 | AstrBot 4.16 及以上的 4.x 版本 |
 
 聊天和查询功能无需安装 Node.js，也无需自己编译。首次使用前，请先确认 AstrBot 已配置可用的聊天模型。
 
