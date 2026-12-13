@@ -1,108 +1,92 @@
-# MineAstr NeoForge Mod
+# MineAstr · Minecraft 模组
 
-[![AI Assisted](https://img.shields.io/badge/AI-OpenAI%20Codex%20Assisted-10A37F?style=for-the-badge&logo=openai&logoColor=white)](#ai-制作声明)
+在游戏里用 `@AstrBot` 提问，让机器人查询在线玩家、背包和当前整合包的合成配方。支持单人世界和独立服务器。
 
-> [!IMPORTANT]
-> **AI 制作声明：本项目采用生成式 AI 参与设计、编码、UI 改进、文档编写与测试。** AI 生成或修改的内容由项目维护者审阅、验证并承担最终维护责任。
+**v0.12.0** · [下载模组 JAR](https://github.com/Hgit-1/MineAstr/releases/download/v0.12.0/mineastr-0.12.0.jar) · [下载 AstrBot 插件 ZIP](https://github.com/Hgit-1/mineastr-plugin/releases/download/v0.12.0/astrbot_plugin_mineastr-v0.12.0.zip) · [从零开始安装](../README.md#快速开始)
 
-![MineAstr 封面](cover.png)
-
-MineAstr 是一个 NeoForge 1.21.1 双端 Mod，用于把 Minecraft 聊天桥接到 AstrBot，把 AstrBot 的回复广播回游戏，并让 AI 理解服务器实际安装的 Mod、方块、物品和配方。
-
-0.7 还会安全读取 Mod JAR 的 `zh_cn`/`en_us` 语言别名，使用配方 serializer codec 保留自定义加工结构，并提供可观测的重扫状态。
-
-从 AstrBot 侧启用 MineAstr LLM 工具后，机器人还可以主动查询服务器状态、玩家状态、背包、附近实体和区域建筑特征，在严格鉴权后执行受控服务器命令，并在玩家客户端允许时请求低清晰度截图。
-
-## 功能简介
-
-- 把 Minecraft 里的普通聊天识别为 AstrBot 的同一个群聊。
-- AstrBot 触发回复后，以 `[AstrBot] 回复内容` 的形式广播给全服。
-- AstrBot 可以通过工具主动查询服务器状态、在线玩家、生命/位置、背包、附近实体和区域建筑特征。
-- 服务器启动和数据包重载后会生成内容哈希快照，包含 Mod 元数据、注册物品/方块/实体/流体、标签与全部可枚举运行时配方。
-- 可选的服务器命令工具默认关闭，启用后仍要求请求者可信名单和命令白名单同时匹配，并写入审计日志。
-- 截图是可选客户端能力，默认会先询问玩家；玩家也可以改成自动发送或永不发送。
-- 客户端配置页、截图授权页和本地世界服务端页使用 MineAstr 自定义原生界面，无需额外安装 Cloth Config 或 ModernUI。
-- 单人世界的集成服务器桥接默认关闭，可在“本地服务端”页面通过 Switch 开关启用并配置地址、Token 和服务器标识。
-- 服务端单独安装时，未安装客户端 Mod 的玩家仍可加入服务器，聊天和查询功能照常可用。
-
-## 界面与运行环境确认
-
-- **有配置界面**：安装在客户端后，可以在 NeoForge 的 Mod 列表中打开 MineAstr 配置界面，主要用于调整截图策略和截图大小/质量。
-- **服务端无 GUI 可运行**：独立 NeoForge 服务端只读取 `config/mineastr-common.toml`，不需要也不会打开图形界面；Gradle 的 `runServer` 任务也已按 `--nogui` 配置。
-- **服务端不强制客户端安装**：MineAstr 的客户端网络能力是可选的。没有安装客户端 Mod 的玩家可以进入服务器，但 AstrBot 对这些玩家请求截图时会返回“不支持截图”。
-- **单人模式可选启用**：客户端安装 Mod 后，可在 MineAstr 配置页进入“本地服务端”，打开默认关闭的 Switch。开启后，单人世界的集成服务器才会连接 AstrBot；独立服务器不受此选项影响。
-
-NeoForge 的 Mod 列表只读取 `logoFile` 作为图标，并没有单独的“封面图”元数据字段。本仓库提供 `cover.png` 作为发布页/README 封面，同时也把同一张图打包到资源目录 `assets/mineastr/textures/gui/cover.png`。
-
-## Phase 0 服务端实体实验（默认关闭）
-
-本分支提供管理员专用的 `ServerPlayer`/`FakePlayer` 可行性原型，不是 AstrBot 后端迁移完成版。实验 JAR 可使用 `-PserverEntitySpikeOnly=true packageServerEntitySpike` 构建为不含 Node runtime 的 ZIP；普通构建和 MineFlayer 回退保留。安装、沙盒配置、命令、测试证据与未完成的实机验收见 [ADR 0001](docs/decisions/0001-server-entity-spike.md)。不要在生产存档直接启用实验。
-
-## 单人生存录制（本地开发测试）
-
-- 测采集与合成时，可以在原版新建世界界面选「简单」，并在游戏规则中关闭「推进一天中的时间」。地形保持默认、种子留空、奖励箱和指令关闭；战斗验收另测。不要把测试设置用作正式世界默认值。
-- 通过 `MINEASTR_LOCAL_RECORDING_CAMERA=AstrBot` 启动开发客户端以显示 Bot 第一人称。设置 `MINEASTR_RECORD_NAV_TRACE` 为一个新的绝对路径，记录 Bot 的实际位置和寻路器当时输出的路线；该记录不会反馈给规划器。
-- 录制第一帧的 Unix 毫秒时间（X11 使用 FFmpeg `x11grab` 原始首帧时间戳），再运行下列命令。需要 FFmpeg、FFprobe 和支持中文的字体。叠加层展示黄线规划路线、绿线实际轨迹和当前高度；不改录制速度，不填补缺失路线，也不覆盖原视频。
-
-```bash
-python tools/render_navigation_overlay.py original.mp4 navigation.jsonl with-navigation.mp4 --start-ms "$CAPTURE_START_MS"
-```
-
-## 构建
-
-请安装 JDK 21，然后运行：
-
-```powershell
-.\gradlew.bat build
-```
-
-构建产物位于 `build/libs/`。
-
-## 本地开发实时画面
-
-在 Linux 上用 `./gradlew runClient` 启动客户端（也可以通过 `xvfb-run` 启动），然后在同一工作树运行 `python3 tools/live_view.py`，打开 <http://127.0.0.1:8931/>。需要 Python 3.10+、FFmpeg（支持 `x11grab`）、`xwininfo` 和 `xprop`。预览服务仅监听本机，只抓取当前工作树的开发客户端窗口；客户端重启后，页面会自动重新连接。它不提供后台 AI 玩家的第一人称画面，也不改变 Mod 的玩家截图授权设置。
+[游戏命令](#命令) · [截图授权](#客户端截图配置) · [网络设置](#跨机器部署) · [AI 玩家](#服务端托管-ai-玩家-agent) · [故障排查](#故障排查)
 
 ## 安装与运行
 
-独立服务器使用时，把构建出的 jar 放到 NeoForge 服务端的 `mods` 目录即可提供聊天桥接、状态查询和在线玩家查询。客户端没有安装 MineAstr 也可以加入服务器。
+适用于 Minecraft 1.21.1 和 NeoForge 21.1.219。请先按[插件指南](../astrbot-plugin/README.md#安装)设置好 AstrBot 的连接密钥。
 
-如果希望使用截图工具，目标玩家的客户端也需要安装同一个 MineAstr jar。截图是附加功能，不影响未安装客户端 Mod 的玩家进入服务器。
+| 你想做什么 | Minecraft 端怎么装 |
+| --- | --- |
+| 加入已接入 MineAstr 的服务器聊天 | 直接进服。MineAstr 不强制玩家安装客户端模组。 |
+| 让机器人查看自己的游戏画面 | 把 JAR 放进客户端实例的 `mods/` 目录。默认每次发送前都会询问你。 |
+| 在单人世界使用 | 把 JAR 放进当前游戏实例的 `mods/`，启动游戏后启用本地桥接。 |
+| 给独立服务器接入 AstrBot | 把 JAR 放进服务端的 `mods/`。启动一次生成配置后正常停服。 |
 
-单人本地世界也可以使用：把 jar 放到 NeoForge 1.21.1 客户端的 `mods` 目录，在 Mod 列表打开 MineAstr 配置页，进入“本地服务端”并开启 Switch。该功能默认为关闭状态。
+## 最简单配置
+
+**单人世界** · 打开 **模组列表 → MineAstr → 配置 → 本地服务端**，打开「启用本地桥接」。在「连接 Token」填入 AstrBot 端的密钥，点击「保存并返回」。进入存档后才会连接。
+
+**独立服务器** · 打开服务端的 `config/mineastr-common.toml`，将 `token` 改为 AstrBot「消息平台」里设置的同一个值，保留英文双引号。保存后启动服务器。
+
+同机运行时，地址保留 `ws://127.0.0.1:8765/ws`。如果使用 Docker 或多台机器，请看[跨机器部署](#跨机器部署)。
+
+**确认连接** · 在游戏聊天栏输入 `@AstrBot 你好`。管理员可以用 `/mineastr status` 检查状态。显示「已连接」但没有回复时，先检查 AstrBot 的模型、唤醒词和群聊权限。
+
+> [!IMPORTANT]
+> 回复会广播给同一会话下的服务器。启用前请阅读[玩家数据说明](#隐私安全与合规服务器提供者必读)。玩家可以用 `/mineastr privacy` 查看本服告知。
+
+## 命令
+
+- `/mineastr status`：查看连接状态。
+- `/mineastr reconnect`：主动断开当前连接并立即重连。
+- `/mineastr privacy`：查看服务器提供者配置的简要数据告知和活动数据期限。
+- `/mineastr tracking status|optout|optin`：查看、退出或重新加入活动地区统计；退出时删除仍可归属于该玩家的原始活动贡献。
+- `/mineastr learning status|optout|optin`：查看、退出或重新加入高信息量设备技能学习。
+- `/mineastr learning record start <name>` / `stop`：由在线玩家显式开始或停止设备操作示范；最长 15 分钟、最多 256 个事件。
+- `/mineastr learning candidate list`：管理员查看服务端候选示范清单。
+- `/mineastr agent status`：管理员查看 Node、Agent、最近错误和渲染资源门槛。
+- `/mineastr regions analyze-now`：管理员立即执行一次地区聚类分析。
+- `/mineastr knowledge status`：查看本地扫描任务、快照 ID、各分类数量与最近错误。
+- `/mineastr knowledge rescan`：提交一次异步扫描；已有任务时复用现有任务 ID。
+- `/mineastr knowledge rescan-status`：查看最近重扫状态。
+
+`status`、`reconnect`、`agent status`、`regions analyze-now`、`learning candidate list` 和所有 `knowledge` 命令需要权限等级 2。普通玩家可以查看隐私告知、调整活动统计和学习偏好、录制设备示范。
+
+## 故障排查
+
+- 状态一直是 `未连接`：确认 AstrBot 已启动，`minecraft` 平台适配器已启用，`websocketUrl` 指向正确地址。
+- 日志中出现 `401` 或认证失败：检查两端 `token` 是否完全一致。
+- 玩家聊天没有进入 AstrBot：确认 `enabled = true`，并检查服务器日志中是否有连接失败或 JSON 错误。
+- 玩家上下线、死亡或成就没有进入 AstrBot：确认对应的 `enable*Push` 开关和 AstrBot 侧 `server_event_push_enabled` 已开启。
+- 游戏里没有看到回复：AstrBot 是否回复由 AstrBot 自身的群聊规则、唤醒词和权限决定。
+- AstrBot 不会查询在线玩家：确认 AstrBot 当前模型支持工具调用，并且插件与 Mod 都已经更新到支持查询协议的版本。
+- AstrBot 请求截图失败：确认目标玩家客户端安装了 MineAstr，并且 `screenshotMode` 不是 `"DISABLED"`。默认 `"ASK"` 模式下，玩家需要在弹窗里点击「仅本次发送」。
+- 单人世界没有连接 AstrBot：打开 Mod 列表中的 MineAstr 配置页，进入“本地服务端”，确认「启用本地桥接」已打开且 WebSocket 地址和 Token 正确。
+
+## 跨机器部署
+
+Minecraft 主动连接 AstrBot。假设 AstrBot 电脑的局域网 IP 是 `192.168.1.20`，在「消息平台」把 `host` 设为这个地址，在游戏端修改以下设置。
+
+```toml
+websocketUrl = "ws://192.168.1.20:8765/ws"
+```
+
+把示例地址换成实际 IP。只允许游戏端访问 AstrBot 机器的监听端口。Docker 部署请看[网络设置](../README.md#网络设置)。
 
 ## 配置文件位置
 
 首次启动游戏或服务器后，NeoForge 会生成 common 配置文件：
 
 - 独立服务端：`服务端目录/config/mineastr-common.toml`
-- 单人本地世界：`.minecraft/config/mineastr-common.toml`
+- 单人本地世界：`游戏实例目录/config/mineastr-common.toml`
 
 客户端安装 MineAstr 后还会生成截图配置：
 
-- 客户端：`.minecraft/config/mineastr-client.toml`
+- 客户端：`游戏实例目录/config/mineastr-client.toml`
 
 也可以在游戏主菜单的 Mod 列表中打开 MineAstr 的自定义配置界面修改截图选项。如果没有看到配置文件，请先确认服务端或客户端至少启动过一次，并且 MineAstr jar 已经放在正确的 `mods` 目录。
 
-## 最简单配置
-
-如果 AstrBot 和 Minecraft 在同一台电脑上，只需要改 `token`：
-
-1. 在 AstrBot WebUI 的 `minecraft` 平台适配器里，把 `token` 改成一个随机字符串。
-2. 打开 `mineastr-common.toml`。
-3. 找到 `token = "change-me"`，把引号里的内容改成同一个随机字符串。
-4. 保存文件，然后重启 Minecraft 服务器或客户端。
-
-示例：
-
-```toml
-token = "mineastr-2026-xxxx"
-```
-
 ## 完整配置示例
 
-下面是 `mineastr-common.toml` 的完整示例。TOML 配置中，`#` 开头的是说明文字；真正生效的是 `=` 后面的值。字符串必须保留英文双引号。
+请以当前版本启动时生成的配置为准。下面列出常用设置，也可以查看[示例文件](examples/mineastr-common.toml)。
 
-仓库中也提供了同样内容的示例文件：[examples/mineastr-common.toml](examples/mineastr-common.toml)。
+<details>
+<summary>展开查看 mineastr-common.toml 示例</summary>
 
 ```toml
 # 是否启用 MineAstr 并连接到 AstrBot。
@@ -191,6 +175,8 @@ commandPermissionLevel = 4
 commandMaxLength = 256
 ```
 
+</details>
+
 ## 客户端截图配置
 
 截图配置只在安装了客户端 Mod 的玩家电脑上生效。默认是 `ASK`，也就是 AstrBot 请求截图时先弹出确认窗口，玩家同意后才发送。
@@ -218,20 +204,6 @@ screenshotJpegQuality = 0.75
 screenshotMaxBytes = 1048576
 ```
 
-## 跨机器部署
-
-如果 AstrBot 和 Minecraft 服务器不在同一台机器上：
-
-1. AstrBot 侧 `host` 建议填 `0.0.0.0`，`port` 和 `path` 可以保持默认。
-2. Minecraft Mod 侧把 `websocketUrl` 改成 AstrBot 机器的 IP 或域名。
-3. 确认 AstrBot 机器的防火墙放行对应端口，默认是 `8765`。
-
-示例：
-
-```toml
-websocketUrl = "ws://192.168.1.20:8765/ws"
-```
-
 ## 配置格式注意事项
 
 - `enabled` 只能写 `true` 或 `false`，不要加引号。
@@ -244,6 +216,15 @@ websocketUrl = "ws://192.168.1.20:8765/ws"
 - `websocketUrl` 的格式是 `ws://地址:端口/路径`，例如 `ws://127.0.0.1:8765/ws`。
 
 ## 服务端托管 AI 玩家 Agent
+
+此功能默认关闭。只使用聊天、配方和状态查询时可以跳过。
+
+1. 在 Minecraft 服务端安装 Node.js 22 或更高版本。
+2. 为 Bot 准备专用白名单身份。默认 `agentUseBotDisplayNameAsUsername=true`：Mod 优先采用 AstrBot 通过已认证 WebSocket 下发的显示名（例如 `Aria`），其次使用服务器显示名，都不符合 Minecraft 3–16 位英数下划线规则时才回退到 `agentUsername`。需要固定独立名称时关闭该开关。
+3. 首次保持 `enableAgent=false` 启动，并用 `/mineastr agent status` 确认配置。
+4. 设置正确的 `agentServerPort` 后启用 `enableAgent=true` 并重启服务端。
+
+如果系统没有 Node，Agent 会安全禁用，聊天、知识快照、地区和事件功能不会受影响。`agentAutoDownloadNode=true` 可下载 MineAstr 固定版本；下载仅支持列入代码校验表的平台，并强制核对 SHA-256。默认不会联网安装 Node。
 
 MineAstr 可以把版本锁定的 Mineflayer 与 pathfinder 依赖打进 Mod JAR，并由服务端 Mod 解压和监管独立 Node 子进程。Agent 控制端只监听 `127.0.0.1`，每次启动使用随机 Token；AstrBot 不会直接连接该内部端口。
 
@@ -270,13 +251,6 @@ Mineflayer 每次进入世界后会先等待 `agentJoinCommandDelayMs`，按顺�
 > [!CAUTION]
 > 兼容层会忽略 Mineflayer 无法解析的 Mod 自定义游戏数据，并跳过 Create 的自定义配方包（配方理解仍由 MineAstr 服务端知识快照/RAG 提供）。这可以保证本次实测组合上的登录、原版世界观察和基本动作，不等于完整 Create 客户端模拟。复杂机械结构的视觉与专用 GUI 操作仍需 with-mod 执行后端。
 
-1. 在 Minecraft 服务端安装 Node.js 22 或更高版本。
-2. 为 Bot 准备专用白名单身份。默认 `agentUseBotDisplayNameAsUsername=true`：Mod 优先采用 AstrBot 通过已认证 WebSocket 下发的显示名（例如 `Aria`），其次使用服务器显示名，都不符合 Minecraft 3–16 位英数下划线规则时才回退到 `agentUsername`。需要固定独立名称时关闭该开关。
-3. 首次保持 `enableAgent=false` 启动，并用 `/mineastr agent status` 确认配置。
-4. 设置正确的 `agentServerPort` 后启用 `enableAgent=true` 并重启服务端。
-
-如果系统没有 Node，Agent 会安全禁用，聊天、知识快照、地区和事件功能不会受影响。`agentAutoDownloadNode=true` 可下载 MineAstr 固定版本；下载仅支持列入代码校验表的平台，并强制核对 SHA-256。默认不会联网安装 Node。
-
 当前内置动作包括聊天、连续下蹲示好、移动到坐标/路径点、短时跟随玩家、看向坐标、交互方块、使用背包物品、等待、进食，以及原版协议可识别容器的内容摘要/定量存取和熔炉类方块的检查/加工。`agentFullAutonomy=true` 时 AstrBot 可在类型白名单内自主调用；任务仍受单任务互斥、可取消执行、生命保护、维度/坐标检查、服务端禁区和请求者审计约束。容器操作会返回操作前后物品种类与数量证据，但不把容器内容写入事件历史、任务持久化文件或 RAG。路径点和 `walk`/`rail` 连接保存在当前世界的 `data/mineastr/agent/waypoints.json`，不会进入公共 RAG。
 
 持续陪伴需要服务端显式设置 `agentCompanionEnabled=true`，且 AstrBot 插件也必须开启对应开关。陪伴会话绑定一名关注玩家和一个高层自然语言目标：Agent 在真人在线时保持会话，原子动作仍串行执行，闲时才做看向玩家、挥手或短暂下蹲等小动作。生命保护、战斗、寻路和物品操作会抑制这些动作。目标完成后默认停留 `agentCompanionLingerSeconds=600` 秒；无真人在线、明确停止或停留到期后不再因陪伴会话保持登录。会话仅持久化关注玩家名、目标、时间和最近动作摘要。
@@ -286,6 +260,9 @@ Mineflayer 每次进入世界后会先等待 `agentJoinCommandDelayMs`，按顺�
 `agentCombatEnabled=true` 时，Agent 会周期检查 `agentCombatRadius` 内的明确敌对生物，在正常近战触及距离内选择背包中识别到的较优武器并按攻击冷却反击；NeoForge 降级会话的武器选择同样由服务端真实背包完成。该机制永不主动攻击玩家，并排除宠物、中立生物和可条件敌对的生物；苦力怕、监守者、凋灵和末影龙会触发撤退而不是迎战。生命值低于 `agentCombatMinHealth` 时同样优先撤退/进食；防卫时不会打断正在进行的挖掘、放置或物品使用。
 
 `agentServerSideSurvivalEnabled=true` 时，饱食度低于 `agentAutoEatFoodThreshold=14` 的 Agent 会从服务端真实背包中选择高营养、无有害效果的可食用物，其中包含使用原版 `FOOD` 数据组件的 Mod 食品。背包无食物且饱食度不高于 `agentHuntingFoodThreshold=6` 时，`agentEmergencyHuntingEnabled=true` 允许受控捕猎成年、未命名、未驯服的牛/猪/羊/鸡/兔/哞菇；此行为有单独审计事件，也可完全关闭。
+
+<details>
+<summary>寻路、碰撞处理与背包交互的版本记录</summary>
 
 0.10.2 的坐标与路径点移动不再直接信任上游 `goto()` 的 Promise：长距离会先用已知区块生成粗粒度 A* 走廊，再拼接为约 24 格的局部路段；每段及最终目标都校验 Bot 实际位置，连续无进展或总预算超时会返回目标、当前位置和剩余距离，不再误报完成。路径预算会按距离在 2–15 分钟间调整。
 
@@ -345,22 +322,7 @@ Agent 状态会返回 `last_session_exit`、`last_death_at_ms` 和 `identity_cha
 
 0.12.0-dev.3 将同一服务端权威通道扩展到 Agent 自身背包：NeoForge 会话默认从服务端同步快捷栏、主背包、护甲和副手摘要，并可安全选中原版或 Mod 物品、进食、装备较优护甲/武器、为挖掘选择工具以及在放置前切换手持方块。该版本还增加四类有界工作流：成熟作物扫描、逐株收割补种与掉落物回收，范围掉落物收集，持指定物品进行实体交互，以及按保留数量/快捷栏策略批量整理入容器。工作流仍遵守禁区、距离、任务互斥和不可逆确认。动态物品槽包保持不解析，避免为了背包功能重新引入协议错位风险。
 
-## 命令
-
-- `/mineastr status`：查看连接状态。
-- `/mineastr reconnect`：主动断开当前连接并立即重连。
-- `/mineastr privacy`：查看服务器提供者配置的简要数据告知和活动数据期限。
-- `/mineastr tracking status|optout|optin`：查看、退出或重新加入活动地区统计；退出时删除仍可归属于该玩家的原始活动贡献。
-- `/mineastr learning status|optout|optin`：查看、退出或重新加入高信息量设备技能学习。
-- `/mineastr learning record start <name>` / `stop`：由在线玩家显式开始或停止设备操作示范；最长 15 分钟、最多 256 个事件。
-- `/mineastr learning candidate list`：管理员查看服务端候选示范清单。
-- `/mineastr agent status`：管理员查看 Node、Agent、最近错误和渲染资源门槛。
-- `/mineastr regions analyze-now`：管理员立即执行一次地区聚类分析。
-- `/mineastr knowledge status`：查看本地扫描任务、快照 ID、各分类数量与最近错误。
-- `/mineastr knowledge rescan`：提交一次异步扫描；已有任务时复用现有任务 ID。
-- `/mineastr knowledge rescan-status`：查看最近重扫状态。
-
-`status`、`reconnect`、`agent status`、`regions analyze-now` 和所有 `knowledge` 命令需要权限等级 2；隐私、tracking 和 learning 命令可由普通玩家使用。
+</details>
 
 ## AstrBot 主动查询
 
@@ -444,6 +406,53 @@ allowedCommandRules = ["time query daytime", "say *"]
 
 所有通过工具执行的命令都会以 WARN 级别记录请求者和命令。LLM 无法从工具参数自行指定请求者身份；AstrBot 插件会从真实事件上下文附带身份，Mod 再做最终鉴权。
 
+## 功能简介
+
+- 把 Minecraft 里的普通聊天识别为 AstrBot 的同一个群聊。
+- AstrBot 触发回复后，以 `[AstrBot] 回复内容` 的形式广播给全服。
+- AstrBot 可以通过工具主动查询服务器状态、在线玩家、生命/位置、背包、附近实体和区域建筑特征。
+- 服务器启动和数据包重载后会生成内容哈希快照，包含 Mod 元数据、注册物品/方块/实体/流体、标签与全部可枚举运行时配方。
+- 可选的服务器命令工具默认关闭，启用后仍要求请求者可信名单和命令白名单同时匹配，并写入审计日志。
+- 截图是可选客户端能力，默认会先询问玩家；玩家也可以改成自动发送或永不发送。
+- 客户端配置页、截图授权页和本地世界服务端页使用 MineAstr 自定义原生界面，无需额外安装 Cloth Config 或 ModernUI。
+- 单人世界的集成服务器桥接默认关闭，可在“本地服务端”页面通过「启用本地桥接」开关启用并配置地址、Token 和服务器标识。
+- 服务端单独安装时，未安装客户端 Mod 的玩家仍可加入服务器，聊天和查询功能照常可用。
+
+## 界面与运行环境确认
+
+- **有配置界面**：安装在客户端后，可以在 NeoForge 的 Mod 列表中打开 MineAstr 配置界面，主要用于调整截图策略和截图大小/质量。
+- **服务端无 GUI 可运行**：独立 NeoForge 服务端只读取 `config/mineastr-common.toml`，不需要也不会打开图形界面；Gradle 的 `runServer` 任务也已按 `--nogui` 配置。
+- **服务端不强制客户端安装**：MineAstr 的客户端网络能力是可选的。没有安装客户端 Mod 的玩家可以进入服务器，但 AstrBot 对这些玩家请求截图时会返回“不支持截图”。
+- **单人模式可选启用**：客户端安装 Mod 后，可在 MineAstr 配置页进入“本地服务端”，打开「启用本地桥接」。开启后，单人世界的集成服务器才会连接 AstrBot；独立服务器不受此选项影响。
+
+## 构建
+
+安装 JDK 21 后进入 `minecraft-mod/`。Linux 和 macOS 运行 `./gradlew build`。Windows 使用以下命令。
+
+```powershell
+.\gradlew.bat build
+```
+
+构建产物位于 `build/libs/`。
+
+## 本地开发实时画面
+
+在 Linux 上用 `./gradlew runClient` 启动客户端（也可以通过 `xvfb-run` 启动），然后在同一工作树运行 `python3 tools/live_view.py`，打开 <http://127.0.0.1:8931/>。需要 Python 3.10+、FFmpeg（支持 `x11grab`）、`xwininfo` 和 `xprop`。预览服务仅监听本机，只抓取当前工作树的开发客户端窗口；客户端重启后，页面会自动重新连接。它不提供后台 AI 玩家的第一人称画面，也不改变 Mod 的玩家截图授权设置。
+
+## Phase 0 服务端实体实验（默认关闭）
+
+项目提供管理员专用的 `ServerPlayer`/`FakePlayer` 可行性原型，不是 AstrBot 后端迁移完成版。实验 JAR 可使用 `-PserverEntitySpikeOnly=true packageServerEntitySpike` 构建为不含 Node runtime 的 ZIP；普通构建和 MineFlayer 回退保留。安装、沙盒配置、命令、测试证据与未完成的实机验收见 [ADR 0001](docs/decisions/0001-server-entity-spike.md)。不要在生产存档直接启用实验。
+
+## 单人生存录制（本地开发测试）
+
+- 测采集与合成时，可以在原版新建世界界面选「简单」，并在游戏规则中关闭「推进一天中的时间」。地形保持默认、种子留空、奖励箱和指令关闭；战斗验收另测。不要把测试设置用作正式世界默认值。
+- 通过 `MINEASTR_LOCAL_RECORDING_CAMERA=AstrBot` 启动开发客户端以显示 Bot 第一人称。设置 `MINEASTR_RECORD_NAV_TRACE` 为一个新的绝对路径，记录 Bot 的实际位置和寻路器当时输出的路线；该记录不会反馈给规划器。
+- 录制第一帧的 Unix 毫秒时间（X11 使用 FFmpeg `x11grab` 原始首帧时间戳），再运行下列命令。需要 FFmpeg、FFprobe 和支持中文的字体。叠加层展示黄线规划路线、绿线实际轨迹和当前高度；不改录制速度，不填补缺失路线，也不覆盖原视频。
+
+```bash
+python tools/render_navigation_overlay.py original.mp4 navigation.jsonl with-navigation.mp4 --start-ms "$CAPTURE_START_MS"
+```
+
 ## AI 制作声明
 
 MineAstr 在开发过程中使用了 OpenAI Codex 等生成式 AI 能力，参与范围包括：
@@ -457,14 +466,3 @@ MineAstr 在开发过程中使用了 OpenAI Codex 等生成式 AI 能力，参�
 AI 输出不代表天然正确或安全。所有合并到仓库的内容均应由维护者人工审阅，并通过适当的编译、运行和安全测试后再用于生产服务器。
 
 英文声明：*This project was created with assistance from generative AI, including OpenAI Codex. AI-assisted changes remain subject to human review, testing, and maintainer responsibility.*
-
-## 故障排查
-
-- 状态一直是 `未连接`：确认 AstrBot 已启动，`minecraft` 平台适配器已启用，`websocketUrl` 指向正确地址。
-- 日志中出现 `401` 或认证失败：检查两端 `token` 是否完全一致。
-- 玩家聊天没有进入 AstrBot：确认 `enabled = true`，并检查服务器日志中是否有连接失败或 JSON 错误。
-- 玩家上下线、死亡或成就没有进入 AstrBot：确认对应的 `enable*Push` 开关和 AstrBot 侧 `server_event_push_enabled` 已开启。
-- 游戏里没有看到回复：AstrBot 是否回复由 AstrBot 自身的群聊规则、唤醒词和权限决定。
-- AstrBot 不会查询在线玩家：确认 AstrBot 当前模型支持工具调用，并且插件与 Mod 都已经更新到支持查询协议的版本。
-- AstrBot 请求截图失败：确认目标玩家客户端安装了 MineAstr，并且 `screenshotMode` 不是 `"DISABLED"`。默认 `"ASK"` 模式下，玩家需要在弹窗里点击“发送截图”。
-- 单人世界没有连接 AstrBot：打开 Mod 列表中的 MineAstr 配置页，进入“本地服务端”，确认 Switch 已开启且 WebSocket 地址和 Token 正确。

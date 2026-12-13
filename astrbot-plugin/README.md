@@ -1,94 +1,78 @@
-# MineAstr AstrBot 插件
+<p align="center">
+  <img src="logo.png" width="88" alt="MineAstr">
+</p>
 
-[![AI Assisted](https://img.shields.io/badge/AI-OpenAI%20Codex%20Assisted-10A37F?style=for-the-badge&logo=openai&logoColor=white)](#ai-制作声明)
+# MineAstr · AstrBot 插件
 
-> [!IMPORTANT]
-> **AI 制作声明：本插件采用生成式 AI 参与协议设计、编码、文档编写与测试。** AI 生成或修改的内容由项目维护者审阅、验证并承担最终维护责任。
+**让玩家在 Minecraft 聊天栏里直接和 AstrBot 对话。** 玩家可以问「现在谁在线？」或「这个整合包里铁镐怎么做？」，机器人能调用服务器工具查询，再把回答发回游戏。
 
-> [!IMPORTANT]
-> **本仓库只是 AstrBot 插件端，必须配合 [MineAstr Mod](https://github.com/Hgit-1/MineAstr) 使用。** 请在 MineAstr 主仓库的 Releases 下载与插件版本对应的 NeoForge Mod JAR，并安装到 Minecraft 服务端；只安装本插件时不会产生 Minecraft 连接或服务器知识快照。
+**v0.12.0** · [下载插件 ZIP](https://github.com/Hgit-1/mineastr-plugin/releases/download/v0.12.0/astrbot_plugin_mineastr-v0.12.0.zip) · [下载配套模组 JAR](https://github.com/Hgit-1/MineAstr/releases/download/v0.12.0/mineastr-0.12.0.jar) · [完整安装指南](https://github.com/Hgit-1/MineAstr#快速开始)
 
-MineAstr 为 AstrBot 提供一个 `minecraft` 平台适配器。从 0.10.3 起，启用插件时会默认自动创建并启用平台实例，然后监听 WebSocket，等待 MineAstr NeoForge Mod 主动连接。
-
-Minecraft 玩家聊天会被转换为 AstrBot 中的同一个群聊会话：
-
-- 平台：`minecraft`
-- 群组/会话 ID：`minecraft`
-- 发送者：Minecraft 玩家 UUID 和玩家名
-
-AstrBot 对该会话的文本回复会回传给所有已连接的 Minecraft 服务器，并在游戏内广播为：
-
-```text
-[AstrBot] 回复内容
-```
-
-在模型支持工具调用时，AstrBot 还能主动查询实时服务器数据，并按需检索服务器实际安装的 Mod、物品、方块、标签和配方。Mod 功能说明可通过 Modrinth、官方 Wiki 和源码 README 补充到 AstrBot 原生 RAG 知识库。
-
-0.10.3 修复了“启用插件但 WebSocket 不监听”的激活歧义：冷启动时自动持久化平台配置并由 AstrBot 后续加载，热安装或热重载时立即加载，同时保留已有的手工连接配置。
-
-## 最简单配置
-
-如果 AstrBot 和 Minecraft 服务器都在同一台电脑上：
-
-1. 安装并启用 MineAstr 插件。`auto_enable_platform=true` 时，插件会自动创建并启用 ID 为 `minecraft` 的平台实例，不需要再手动新建。
-2. 打开 AstrBot WebUI 的“消息平台”，进入自动创建的“Minecraft 群聊桥接”，把 `token` 从 `change-me` 改成随机字符串，例如 `mineastr-2026-xxxx`。
-3. 打开 Minecraft 侧生成的 `mineastr-common.toml`，把里面的 `token` 改成同一个字符串。
-4. 保存并重启 `minecraft` 平台适配器，然后重启 Minecraft 服务器。
-
-> [!NOTE]
-> 插件齿轮页中的 `host`/`port`/`path`/`token` 是“首次自动创建平台”的初始模板。平台实例已经存在后，运行时连接配置以 WebUI 的“消息平台”页为准；插件不会用默认值覆盖已有 Token 或监听地址。
-
-默认连接地址是：
-
-```text
-ws://127.0.0.1:8765/ws
-Authorization: Bearer <你的 token>
-```
-
-## 跨机器部署
-
-如果 AstrBot 和 Minecraft 服务器不在同一台机器上：
-
-1. AstrBot 侧 `host` 不要填 `127.0.0.1`，应改成 Minecraft 服务器能访问到的监听地址。常见做法是填 `0.0.0.0`。
-2. Minecraft Mod 侧 `websocketUrl` 中的 `127.0.0.1` 改成 AstrBot 机器的 IP 或域名。
-3. 确认 AstrBot 机器防火墙放行 `port` 对应端口，默认是 `8765`。
-
-示例：
-
-```text
-AstrBot 侧：
-host = 0.0.0.0
-port = 8765
-path = /ws
-
-Minecraft Mod 侧：
-websocketUrl = "ws://192.168.1.20:8765/ws"
-```
+适用版本为 AstrBot 4.16 及以上的 4.x 版本、Minecraft 1.21.1 和 NeoForge 21.1.219。插件负责接收消息，游戏端的模组负责连接和查询。搭建时两端都要安装。
 
 ## 安装
 
-1. 从 [插件 Release](https://github.com/Hgit-1/mineastr-plugin/releases/tag/v0.12.0) 下载 ZIP，在 AstrBot 中安装。手动安装时，将插件仓库根目录或 MineAstr 主仓库的 `astrbot-plugin/` 目录复制或软链接到 AstrBot 的插件目录，命名为 `astrbot_plugin_mineastr`。
-2. 如果 AstrBot 没有自动安装依赖，请在 AstrBot 环境中运行：
+1. 确认 AstrBot 已配置可用的聊天模型。在管理面板上传插件 ZIP，启用 **MineAstr Minecraft 群聊桥接**。
+2. 打开 **消息平台 → Minecraft 群聊桥接**。插件默认自动创建并启用 `minecraft` 平台，无需重复添加。
+3. 把 `token` 从 `change-me` 换成随机生成的密钥，复制留用。保存后重启该平台。
 
-```bash
-pip install -r requirements.txt
-```
+> [!TIP]
+> 已有平台的地址、端口、路径和 Token 在「消息平台」中修改。插件齿轮页的这四项只用于首次创建平台。
 
-3. 在 AstrBot WebUI 中启用 MineAstr 插件；默认会自动创建并启用 `minecraft` 平台适配器。
-4. 将 AstrBot 侧的 `token`、监听地址、端口和路径与 Minecraft Mod 的 common 配置保持一致。
+<details>
+<summary>手动安装或补装依赖</summary>
+
+把插件仓库的内容放到 AstrBot 插件目录下的 `astrbot_plugin_mineastr/` 中。使用 MineAstr 主仓库时，复制其中的 `astrbot-plugin/` 并重命名。确认 `main.py` 和 `metadata.yaml` 位于该目录的第一层。
+
+如果依赖没有自动安装，请在 AstrBot 的 Python 环境中进入插件目录，运行 `python -m pip install -r requirements.txt`，然后重新加载插件。
+
+</details>
+
+## 最简单配置
+
+同机运行时，保留默认地址 `ws://127.0.0.1:8765/ws`。根据游戏方式选择一行操作。
+
+| 游戏方式 | 在哪里安装 JAR | 在哪里填写相同的 Token |
+| --- | --- | --- |
+| 单人世界 | 当前游戏实例的 `mods/` | 模组列表 → MineAstr → 配置 → 本地服务端。打开「启用本地桥接」，填入「连接 Token」，保存后进入世界。 |
+| 独立服务器 | 服务端的 `mods/` | 启动一次后停服，在 `config/mineastr-common.toml` 修改 `token`，再启动服务器。 |
 
 ## 如何确认已激活
 
-正常情况下，WebUI 的“消息平台”会显示一个已启用的“Minecraft 群聊桥接”，AstrBot 日志会出现以下两类信息之一：
+| 看到什么 | 表示什么 |
+| --- | --- |
+| AstrBot 日志出现 `MineAstr WebSocket 正在监听` | 插件已准备好，正在等游戏端连接。 |
+| 日志出现 `MineAstr WebSocket 客户端已连接` | 游戏端已经连上。管理员也可在游戏里用 `/mineastr status` 确认。 |
+| 在游戏里发送 `@AstrBot 你好`，收到 `[AstrBot]` 开头的回复 | 聊天已打通。接着试试 `@AstrBot 现在谁在线？`，检查工具调用。 |
 
-- 冷启动：`已创建并启用 minecraft 平台实例`，随后出现 `MineAstr WebSocket 正在监听`。
-- 热安装/热重载：`已创建并热加载 minecraft 平台实例`。
+> [!IMPORTANT]
+> 默认情况下，玩家消息会进入同一个 `minecraft` 群聊，包含玩家名和 UUID。回复会发到所有连接至该会话的服务器。请勿发送密钥或密码，开服前请阅读[玩家数据说明](#隐私安全与合规服务器提供者必读)。
 
-如果日志提示端口被占用，请检查是否存在多个 `minecraft` 平台实例。如果 AstrBot 在 Docker 中，还必须把监听端口映射到宿主机；平台已激活不等于 Docker 端口已对外发布。
+## 跨机器部署
 
-若需要完全手动管理平台，先在插件齿轮页关闭 `auto_enable_platform`，再到“消息平台”停用或删除实例。否则，下次重载插件时会按设计重新启用它。
+- **局域网** · 在「消息平台」把 `host` 设为 AstrBot 机器的局域网地址。假设是 `192.168.1.20`，游戏端填 `ws://192.168.1.20:8765/ws`。仅允许游戏端访问该端口。
+- **AstrBot 在 Docker，Minecraft 在宿主机** · 容器内监听 `0.0.0.0`，发布端口 `127.0.0.1:8765:8765`。游戏端仍填 `ws://127.0.0.1:8765/ws`。
+- **端口占用** · 检查是否重复创建了平台。需要改端口时，同步更新游戏端的 `websocketUrl`。如果想完全手动管理平台，先在插件齿轮页关闭 `auto_enable_platform`。
+
+## 故障排查
+
+- Mod 日志提示 `401` 或连接后立即断开：检查两端 `token` 是否完全一致。
+- Mod 一直显示 `未连接`：确认 AstrBot 插件已加载，`minecraft` 平台适配器已启用，端口没有被防火墙或其他程序占用。
+- AstrBot 收到消息但没有回复：这是 AstrBot 群聊规则、唤醒词或权限设置决定的，需要检查 AstrBot 的回复策略。Minecraft 里如果你是用 `@Aria` 之类的方式叫它，请确认 `mention_aliases` 包含 `Aria`。
+- 机器人不会主动查询服务器数据：确认当前模型支持工具调用，并确认 MineAstr 的 LLM 工具没有被禁用。
+- AstrBot 记录“未找到指定工具”：在 AstrBot 的 LLM 工具页和当前人格中启用该 `mineastr_*` 工具，然后重载插件。
+- 命令工具返回禁用、不可信或白名单外：检查 Mod 侧 `enableCommandTool`、`trustedCommandUsers` 和 `allowedCommandRules`，并查看服务端 WARN 审计日志。
+- 截图工具返回未安装客户端 Mod：目标玩家需要在自己的 NeoForge 客户端 `mods` 目录安装 MineAstr。
+- 截图工具返回拒绝或禁用：目标玩家需要在客户端弹窗中同意，或把 `mineastr-client.toml` 的 `screenshotMode` 改为 `"ASK"` / `"AUTO"`。
+
+## 使用手册
+
+[平台配置](#配置项) · [AI 玩家](#ai-玩家与陪伴) · [服务器事件](#服务器事件推送) · [工具清单](#机器人可调用工具) · [游戏内示例](#游戏内示例) · [知识同步](#mod-知识同步) · [自动生存](#单人自动生存)
 
 ## 配置项
+
+<details>
+<summary>展开查看平台参数、默认值和用途</summary>
 
 | 配置 | 默认值 | 说明 |
 | --- | --- | --- |
@@ -126,7 +110,11 @@ pip install -r requirements.txt
 | `agent_companion_linger_seconds` | `600` | 高层目标完成后继续停留陪伴的时间。 |
 | `agent_companion_chat_provider_id` | 空 | 主动对话模型；留空时依次回退到知识分析模型和 AstrBot 默认模型。 |
 
-服务端 Agent 工具只有在执行后程真正进入服务器后才可执行动作。Mod 可为同机 Bot 提供限定 NeoForge 兼容层，已实测 NeoForge 21.1.219 + Create 6.0.9 可登录；状态中的 `degraded_mod_data=true` 表示自定义 Mod 数据未完整解析，不应被当成完整模组客户端。0.10.3 会把 AstrBot 实际 `bot_display_name` 下发给 Mod，符合 Minecraft 玩家名规则时可自动用作 Mineflayer 名称。0.10.4 的服务端 Mod 可在 Bot 每次进入世界后先执行 `/login` 等前置指令，全部发送并等待认证完成后才放行 AI 任务；密码仅配置在 Minecraft 服务端 TOML 中，不应填写到 AstrBot 插件设置或聊天中。0.10.5 起，Agent 动作工具会继续轮询同一任务，只有收到 `completed` 才向模型报告成功；`failed`、`canceled`、状态链路中断或等待超时不会再被 `accepted=true` 掩盖。0.10.6 可透传 Mod 的自动防卫状态，包括当前目标、攻击次数、危险事件和最近错误；攻击选择与执行仍由服务端 Mod 控制。0.10.7 修复新登录时的空路径提前完成；0.10.8 进一步保留 `NoPath`/规划超时返回的局部最佳路径。0.11.0 可透传 RoadWeaver 混合寻路、断路改道和重启续行状态；Agent 任务协议及工具名称不变。
+</details>
+
+## AI 玩家与陪伴
+
+AI 玩家登录游戏后才能执行动作。Mod 可为同机 Bot 提供限定 NeoForge 兼容层，已实测 NeoForge 21.1.219 + Create 6.0.9 可登录；状态中的 `degraded_mod_data=true` 表示自定义 Mod 数据未完整解析，不应被当成完整模组客户端。0.10.3 会把 AstrBot 实际 `bot_display_name` 下发给 Mod，符合 Minecraft 玩家名规则时可自动用作 Mineflayer 名称。0.10.4 的服务端 Mod 可在 Bot 每次进入世界后先执行 `/login` 等前置指令，全部发送并等待认证完成后才放行 AI 任务；密码仅配置在 Minecraft 服务端 TOML 中，不应填写到 AstrBot 插件设置或聊天中。0.10.5 起，Agent 动作工具会继续轮询同一任务，只有收到 `completed` 才向模型报告成功；`failed`、`canceled`、状态链路中断或等待超时不会再被 `accepted=true` 掩盖。0.10.6 可透传 Mod 的自动防卫状态，包括当前目标、攻击次数、危险事件和最近错误；攻击选择与执行仍由服务端 Mod 控制。0.10.7 修复新登录时的空路径提前完成；0.10.8 进一步保留 `NoPath`/规划超时返回的局部最佳路径。0.11.0 可透传 RoadWeaver 混合寻路、断路改道和重启续行状态；Agent 任务协议及工具名称不变。
 
 0.11.1 与现有 Agent 任务协议保持兼容，可继续轮询 Mod 在生存避险时返回的挂起与恢复状态。
 
@@ -221,7 +209,7 @@ Minecraft Mod 提供 `enablePrivacyNotice`、`privacyNoticeText` 和 `privacyNot
 
 连接必须更换默认 Token。跨机器传输建议通过可信 TLS 反向代理提供 `wss://`；不要直接把无 TLS 的监听端口暴露到公网。
 
-使用示例：
+## 游戏内示例
 
 - 玩家在 Minecraft 中问：“现在服务器有几个人？”
 - AstrBot 收到这条群聊消息。
@@ -242,7 +230,7 @@ Minecraft Mod 提供 `enablePrivacyNotice`、`privacyNoticeText` 和 `privacyNot
 - 或者玩家对机器人说：“我的建筑建好啦”“帮我看看这个建筑”“我这里好像不对”“这边怎么样”。
 - AstrBot 默认把截图目标设为当前发言玩家。
 - 如果该玩家安装了 MineAstr 客户端 Mod，客户端会按 `mineastr-client.toml` 中的 `screenshotMode` 处理。
-- 默认 `ASK` 模式下，玩家点击“发送截图”后，工具会把图片保存到 `data/mineastr/screenshots/`，并把文件路径、尺寸、玩家名和时间返回给模型。
+- 默认 `ASK` 模式下，玩家点击「仅本次发送」后，工具会把图片保存到 `data/mineastr/screenshots/`，并把文件路径、尺寸、玩家名和时间返回给模型。
 - 如果当前 AstrBot 工具链支持 MCP 图片结果，插件还会把截图作为图片内容返回给支持视觉理解的模型；不支持时仍返回文本摘要和文件路径。
 - 插件会对同一目标玩家的截图请求做 10 秒冷却；冷却期内再次调用会直接返回“截图请求过于频繁”。
 - 截图请求全程使用异步 `await` 等待 Minecraft 返回结果，默认最多等待 30 秒；超时会返回“请求截图超时，客户端未响应”。
@@ -250,16 +238,35 @@ Minecraft Mod 提供 `enablePrivacyNotice`、`privacyNoticeText` 和 `privacyNot
 注意事项：
 
 - 需要使用支持工具调用的模型或提供商，否则模型只能按普通聊天回答，无法主动查询实时数据。
-- 如果 AstrBot WebUI 中有工具开关，请确认需要使用的 `mineastr_*` 工具处于启用状态。
-- 如果 AstrBot WebUI 中有工具开关，请确认 `mineastr_request_screenshot` 也处于启用状态。
-- 旧版 MineAstr Mod 只支持聊天转发，不支持实时查询和截图；更新插件后也需要重新构建并替换 Minecraft 侧 jar。
+- 在 AstrBot 管理面板启用需要的 `mineastr_*` 工具。截图功能需要 `mineastr_request_screenshot`。
+- 旧版 MineAstr Mod 只支持聊天转发，不支持实时查询和截图；请同时下载并替换对应版本的 Minecraft 模组 JAR。
 - 接入多个 Minecraft 服务器时，工具可以传入 `server_id` 查询指定服务器；只有一个服务器时无需填写。
 - 截图功能需要目标玩家安装客户端 Mod；只安装服务端 Mod 时基础聊天和查询可用，但截图不可用。
 - 命令工具的最终权限完全由 Minecraft Mod 的 `mineastr-common.toml` 决定。默认 `enableCommandTool = false`；不要为了省事把 `allowedCommandRules` 设为 `["*"]`。
 
 ## 单人自动生存
 
-规划器会自动加载随插件发布的 [Minecraft 生存 skill](skills/minecraft-survival/SKILL.md)，按当前进度提供原版合成、采矿、维度和避险常识，无需另外安装。AI 决策由插件配置 `survival_ai_mode` 五态开关控制（环境变量 `MINEASTR_SURVIVAL_AI_MODE` 优先，未设置时回退到旧的 `MINEASTR_AI_SKILL_SELECT` 映射，再缺省为 `auto`）：`off` 全程只用本地规则；`skill` 只允许模型选一个原子技能并填参；`graph` 只允许模型生成整张节点依赖图（含一次错误摘要修复重试）；`code` 只允许模型生成一段受限代码（`run_code` 动作，须声明 `expected` 证据谓词）；`auto` 默认按 skill → graph → code 顺序依次尝试，全部失败才回落本地规则。三种 AI 模式都必须先过本地校验（技能表与参数模式、图编译与服务端 `validate`、代码合约与证据结算），敌怪压迫、工作站恢复、探挖状态、地下出洞和进行中的地形路线仍由 harness 直接处理。模型可调用的世界知识库（`WorldKnowledge`）是只读的：静态配方/熔炼/工具/掉落表、WorldMind 快照节点与已验证技能、本轮探索记忆三层，注入到三种模式的提示词上下文、代码模式的 `kb` 只读 API 以及只读工具 `mineastr_query_world_knowledge`。实际进度以 Minecraft 服务器证据为准，见[验收记录](SURVIVAL-ACCEPTANCE.md)。打开 AstrBot 的 MineAstr「生存任务图」视图可查看当前任务子图：箭头显示当前选用的依赖；同一输入可用 `from_any` 列出能够提供同一产出的备选节点，当前来源失效时会重新校验并尝试换边。文字详情列出每个节点实际调用的白名单动作代码、备选来源、阻塞原因与服务端证据。页面每秒请求更新一次，不把未来尚未生成的任务显示成已计划节点。
+这是面向私有单人存档的实验功能。请先备份存档，停止任务不会撤销已发生的世界和背包变更。普通聊天、查配方和查询在线玩家都可以跳过这里。
+
+1. 先按上面的步骤连通游戏。保持世界主人在线，游戏未暂停，存档未开放到局域网。
+2. 参考[模组的 AI 玩家设置](https://github.com/Hgit-1/MineAstr/blob/main/minecraft-mod/README.md#服务端托管-ai-玩家-agent)，检查两端的自主操作权限。在模组通用配置中开启 `enableSingleplayerSurvivalPreview`，再打开存档。
+3. 使用支持插件视图的 AstrBot，在 MineAstr 的「生存任务图」里查看进度。图下方可查看执行动作、备选材料、阻塞原因和服务器返回的结果。
+
+插件自带 [Minecraft 生存技能](skills/minecraft-survival/SKILL.md)。`survival_ai_mode` 决定谁选择下一步动作。
+
+| 模式 | 行为 |
+| --- | --- |
+| `auto`（默认） | 依次尝试单个技能、任务图、受限代码，全部失败时使用本地规则。 |
+| `skill` | 让模型选择一个技能并填写参数。 |
+| `graph` | 让模型生成带有依赖关系的任务图。 |
+| `code` | 让模型生成受限动作代码，并指定如何判断动作是否完成。 |
+| `off` | 只使用本地规则。 |
+| `remote` | 铁镐实验中由远端模型从候选动作里选择。重试仍失败时停止派发。 |
+| `operator` | 铁镐实验中等待已接入的操作端逐步选择。仅修改配置无法建立操作端连接。 |
+
+如果改完配置没有生效，先检查环境变量。优先级从高到低为 `MINEASTR_SURVIVAL_AI_MODE`、旧版 `MINEASTR_AI_SKILL_SELECT`、插件配置、默认值。
+
+执行前仍会校验动作与参数。模型可读取配方、WorldMind 快照和本轮探索记录。实际进度以游戏服务器返回的结果为准。详见[验收记录](SURVIVAL-ACCEPTANCE.md)。
 
 ## AI 制作声明
 
@@ -268,16 +275,3 @@ MineAstr AstrBot 插件在开发过程中使用了 OpenAI Codex 等生成式 AI 
 AI 输出不代表天然正确或安全。提交到仓库的内容仍需由维护者人工审阅，并经过语法、协议兼容性和权限边界测试。
 
 英文声明：*This plugin was created with assistance from generative AI, including OpenAI Codex. AI-assisted changes remain subject to human review, testing, and maintainer responsibility.*
-
-## 故障排查
-
-- Mod 日志提示 `401` 或连接后立即断开：检查两端 `token` 是否完全一致。
-- Mod 一直显示 `未连接`：确认 AstrBot 插件已加载，`minecraft` 平台适配器已启用，端口没有被防火墙或其他程序占用。
-- AstrBot 收到消息但没有回复：这是 AstrBot 群聊规则、唤醒词或权限设置决定的，需要检查 AstrBot 的回复策略。Minecraft 里如果你是用 `@Aria` 之类的方式叫它，请确认 `mention_aliases` 包含 `Aria`。
-- 机器人不会主动查询服务器数据：确认当前模型支持工具调用，并确认 MineAstr 的 LLM 工具没有被禁用。
-- AstrBot 记录“未找到指定工具”：在 AstrBot 的 LLM 工具页和当前人格中启用该 `mineastr_*` 工具，然后重载插件；0.7 不会向本次请求提示已被过滤的工具。
-- 命令工具返回禁用、不可信或白名单外：检查 Mod 侧 `enableCommandTool`、`trustedCommandUsers` 和 `allowedCommandRules`，并查看服务端 WARN 审计日志。
-- 截图工具返回未安装客户端 Mod：目标玩家需要在自己的 NeoForge 客户端 `mods` 目录安装 MineAstr。
-- 截图工具返回拒绝或禁用：目标玩家需要在客户端弹窗中同意，或把 `mineastr-client.toml` 的 `screenshotMode` 改为 `"ASK"` / `"AUTO"`。
-
-插件级 `_conf_schema.json` 仅用于展示和发现配置。实际生效的 WebSocket 参数以 AstrBot WebUI 中 `minecraft` 平台适配器的配置为准。
