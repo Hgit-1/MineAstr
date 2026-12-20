@@ -9,6 +9,9 @@ async function follow (bot, name, distance, seconds, { movements, goal, forbidde
   const deadline = now() + seconds * 1000
   const stats = { losses: 0, recoveries: 0, replans: 0, recovery_ms: 0 }
   let tracked = null
+  // Losing sight clears the path, but does not mean the bot reached its
+  // stop radius. Resume an interrupted approach until it actually does.
+  let approaching = false
   let missing = null
   let sample = bot.entity.position.clone()
   let lastMove = now()
@@ -44,12 +47,14 @@ async function follow (bot, name, distance, seconds, { movements, goal, forbidde
         }
         if (forbidden(entity.position)) throw error('跟随路径不安全：目标进入禁区')
         const gap = bot.entity.position.distanceTo(entity.position)
-        if (gap <= distance + (tracked ? 0.35 : 1.5)) {
+        if (gap <= distance + (approaching ? 0.35 : 1.5)) {
           pause()
+          approaching = false
           retries = 0
           tell('已到达跟随距离，等待目标移动')
         } else {
           if (tracked !== entity) {
+            approaching = true
             tracked = entity
             path.setGoal(goal(entity, distance), true)
             sample = bot.entity.position.clone()
@@ -80,7 +85,7 @@ async function follow (bot, name, distance, seconds, { movements, goal, forbidde
       throw error('跟随结束：维度已改变')
     }
     if (!target?.position || target.isValid === false ||
-        bot.entity.position.distanceTo(target.position) > distance + (tracked ? 0.35 : 1.5)) {
+        bot.entity.position.distanceTo(target.position) > distance + (approaching ? 0.35 : 1.5)) {
       throw error('跟随时间已到，尚未追上目标')
     }
     if (forbidden(target.position)) throw error('跟随路径不安全：目标进入禁区')

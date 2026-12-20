@@ -152,7 +152,7 @@ function start (config, token) {
   bot.on('kicked', reason => {
     const description = JSON.stringify(reason)
     stop(/version|outdated|incompatible/i.test(description) ? 'Minecraft 协议版本不兼容，要求 1.21.1'
-      : /auth|session|verify/i.test(description) ? 'Minecraft 身份验证失败' : '服务器拒绝登录或踢出，请检查白名单及 Bot 许可')
+      : /auth|session|verify|unverified_username/i.test(description) ? 'Minecraft 身份验证失败' : '服务器拒绝登录或踢出，请检查白名单及 Bot 许可')
   })
   bot.on('error', error => stop(/version|outdated|protocol|packet/i.test(error.message)
     ? '协议不兼容，需要 Java 1.21.1' : error.code === 'ECONNREFUSED' ? '服务器拒绝连接' : '登录失败，请检查账号认证及服务器地址'))

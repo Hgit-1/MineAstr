@@ -86,3 +86,16 @@ test('last sample verifies real distance and normalizes dimension names', async 
   })
   await assert.rejects(leaveAtDeadline.run(1), error => /尚未追上/.test(error.message) && error.followMetrics.losses === 0)
 })
+
+test('reacquisition inside the hysteresis band still finishes the interrupted approach', async () => {
+  const f = fixture((ms, bot, player) => {
+    if (ms === 250) {
+      bot.entity.position.x = 3
+      delete bot.players.Alex
+    }
+    if (ms === 750) bot.players.Alex = player
+    if (ms === 1250) bot.entity.position.x = 4
+  })
+  assert.equal((await f.run(2)).recoveries, 1)
+  assert.equal(f.goals.filter(Boolean).length, 2)
+})
