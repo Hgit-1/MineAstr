@@ -11,19 +11,6 @@ def _load_adapter_module():
     package.__path__ = []
     sys.modules[package_name] = package
 
-    aiohttp_module = sys.modules.get("aiohttp") or types.ModuleType("aiohttp")
-    aiohttp_module.WSMsgType = types.SimpleNamespace(TEXT="text", ERROR="error")
-    aiohttp_module.web = types.SimpleNamespace(
-        WebSocketResponse=object,
-        Request=object,
-        StreamResponse=object,
-        Response=object,
-        AppRunner=object,
-        Application=object,
-        TCPSite=object,
-    )
-    sys.modules["aiohttp"] = aiohttp_module
-
     api = sys.modules.setdefault("astrbot.api", types.ModuleType("astrbot.api"))
     api.logger = types.SimpleNamespace(
         debug=lambda *_a, **_k: None,
@@ -165,6 +152,56 @@ class MinecraftAdapterEventTests(unittest.IsolatedAsyncioTestCase):
             self.adapter.issue_local_link("another")
         with patch.object(ADAPTER.time, "monotonic", return_value=121):
             self.assertFalse(self.adapter.consume_local_link("another", "127.0.0.1"))
+
+    async def test_loopback_pairing_probe_chat_and_reconnect(self):
+        import asyncio
+        import tempfile
+        from aiohttp.test_utils import TestClient, TestServer
+        from views.link.link_page import LinkPageService
+
+        adapter = self.adapter
+        adapter.host = "127.0.0.1"
+        adapter.token = "local-test-credential"
+        adapter.websocket_max_message_bytes = 65536
+        adapter.connection_manager = ADAPTER.MinecraftConnectionManager("bot", 100)
+        app = ADAPTER.web.Application()
+        app.router.add_get("/ws", adapter._handle_websocket)
+        async with TestClient(TestServer(app, host=adapter.host)) as client:
+            with tempfile.TemporaryDirectory() as tmp:
+                service = LinkPageService(Path(tmp) / "links.json", protocol=1)
+                status, data = await asyncio.to_thread(service.generate, dict(
+                    host=adapter.host, port=client.port, token=adapter.token, serverName="Loopback"))
+            self.assertEqual(200, status)
+            self.assertNotIn(adapter.token, str(data))
+            adapter.issue_local_link(data["code"])
+            ticket = {"X-MineAstr-Link": data["code"]}
+            async with client.get("/ws", headers=ticket) as response:
+                self.assertEqual(200, response.status)
+                self.assertEqual("no-store", response.headers["Cache-Control"])
+                credential = await response.text()
+                self.assertEqual(adapter.token, credential)
+            async with client.get("/ws", headers=ticket) as replay:
+                self.assertEqual(401, replay.status)
+            auth = {"Authorization": "Bearer " + credential}
+            probe = {"X-MineAstr-Probe": "1"}
+            async with client.get("/ws", headers=probe) as denied:
+                self.assertEqual(401, denied.status)
+            async with client.get("/ws", headers={**auth, **probe}) as version:
+                self.assertEqual("1", await version.text())
+                self.assertEqual("no-store", version.headers["Cache-Control"])
+            self.assertEqual(0, adapter.connection_manager.connected_count)
+            for n in (1, 2):
+                async with client.ws_connect("/ws", headers=auth) as ws:
+                    await ws.send_json({"type": "hello", "protocol": 1, "server_id": "local"})
+                    self.assertEqual("configuration", (await ws.receive_json(timeout=2))["type"])
+                    self.assertEqual(1, adapter.connection_manager.connected_count)
+                    await ws.send_json({"type": "chat", "content": f"hello {n}", "player_name": "Alex",
+                                        "player_uuid": "alex", "server_id": "local"})
+                    # Pong is a barrier for processing the preceding chat frame.
+                    await ws.send_json({"type": "ping", "time_ms": n})
+                    self.assertEqual({"type": "pong", "time_ms": n}, await ws.receive_json(timeout=2))
+                self.assertEqual(n, len(self.events))
+                self.assertIn(f"hello {n}", self.events[-1].message_str)
 
     async def test_agent_chat_echo_does_not_become_user_event(self):
         await self.adapter._handle_chat({"content": "internal", "source": "mineastr_agent"})
