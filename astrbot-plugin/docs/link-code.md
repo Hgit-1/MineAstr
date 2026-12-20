@@ -9,8 +9,7 @@
 | 插件（Python） | `views/link/link_page.py` | 本地 HTTP 配对页，零第三方依赖 |
 | 插件（前端） | `views/link/index.html`、`app.js`、`style.css` | 生成/导入界面 |
 | Java 模组 | `src/main/java/com/mineastr/MineAstrLinkCode.java` | 逐字节兼容的解析器/编码器 |
-| Java 模组 | `src/main/java/com/mineastr/MineAstrLinkCommand.java` | 落盘、旧配置迁移、应用配置 |
-| Java 模组 | `src/main/java/com/mineastr/MineAstrCommands.java` | `/mineastr link <code> [口令]` |
+| Java 模组 | `src/main/java/com/mineastr/MineAstrLinkScreen.java` | 生成、导入、验证并回填本地服务端配置 |
 
 两端互换性由固定测试向量保证：`views/link/vectors.json`（由 Python 生成）被
 Java 测试 `MineAstrLinkCodeTest.encodesByteIdenticalToPythonVectors` 读取，
@@ -127,41 +126,19 @@ mineastr://link/TUwBAgEAAQIDBAUGBwgJCgsMDQ4PcHFyc3R1dnd4eXp74RSI8Dc-ig2o6KdcbS-m
 | `payload_invalid` | 字段缺失/越界/未知字段 | 字段缺失或超出允许范围 |
 | `crypto_unavailable` | 缺 cryptography / JCE | 环境缺少加密库 |
 
-## 5. Java 命令
+## 5. 游戏内配对
 
-```
-/mineastr link <配对码> [口令]
-/mineastr link                 # 打印用法
-```
+在模组列表打开 MineAstr 配置，进入「本地服务端」的「Link 配对」。生成端把地址码复制到剪贴板。接收端验证地址、认证和桥接协议，验证通过后返回上一页，点击保存才会写入配置。「仅验证原设置」只做探测，不写入或启用配置。请勿将配对口令或密钥粘贴到聊天栏。
 
-需要权限等级 2。成功后返回类似：
-
-```
-已导入配对码：服务器=生存一服；服务器标识=survival-1，端口=8765，协议=v2；原始版本=v2；
-已更新 websocketUrl=ws://mc.example.com:8765/ws；注意：配对码的认证摘要与本机 token 不一致，请把生成端 token 手动填到本机配置
-```
-
-退出码（`MineAstrLinkCommand`）：
-
-| 退出码 | 含义 |
-| --- | --- |
-| 1 | 成功 |
-| 0 | 格式错 |
-| 2 | 落盘/迁移失败 |
-| 3 | 版本不支持 |
-| 4 | 校验失败 |
-| 5 | 口令不匹配 |
-| 6 | 载荷不合法 |
-| 7 | 缺少口令 |
-
-落盘位置 `config/mineastr/link/endpoint.json`，写法是临时文件 + `ATOMIC_MOVE`。
-若发现旧版手填配置（`{"version":1,"url":"ws://host:port/path","token":...}`），
-先写 `endpoint.json.v1.bak` 备份，再原子替换；任何一步失败都回滚原字节并
-以退出码 2 报告。
+- 当前桥接协议为 1。载荷格式 v2 与生存接口协议 2 独立演进。
+- 只有登录 AstrBot 后台、平台绑定本地环回地址并点击「生成本机速配码」时，才会创建 120 秒的一次性凭据领取机会。新码会替换旧码，仅接受本机请求。请把此码当作密钥保管。
+- 普通码不授权领取 Token。请通过安全渠道另传 Token。跨机器须设置配对口令，口令只保护配对码。本版本的地址码只表达 ws，公网请手动配置 wss。
+- 验证失败时分别检查口令、协议、端口和路径、Token。网络验证通过后仍需检查游戏内实际回复。
+- 插件页面的导入只保存端点记录，不会覆盖运行中的平台配置。独立页面不提供本机领取功能。
 
 ## 6. 插件页
 
-两种运行方式：
+可以从以下两个入口使用配对页。
 
 1. 独立进程（浏览器可直接打开，无需 AstrBot）：
 
@@ -198,7 +175,7 @@ mineastr://link/TUwBAgEAAQIDBAUGBwgJCgsMDQ4PcHFyc3R1dnd4eXp74RSI8Dc-ig2o6KdcbS-m
      | `/astrbot_plugin_mineastr/link/api/generate` | POST |
      | `/astrbot_plugin_mineastr/link/api/import` | POST |
 
-   * 前端必须区分两种运行方式：有 `window.AstrBotPluginView`（内嵌）时走
+   * 前端必须区分可以从以下两个入口使用配对页。有 `window.AstrBotPluginView`（内嵌）时走
      bridge，没有（独立进程）时才 `fetch('/api/...')`。此前的写法用
      `location.pathname.startsWith('/astrbot_plugin_mineastr/link')` 判断，
      而内嵌视图的实际路径是 `/api/v1/plugins/.../views/link/...`，导致内嵌时
@@ -234,7 +211,7 @@ mineastr://link/TUwBAgEAAQIDBAUGBwgJCgsMDQ4PcHFyc3R1dnd4eXp74RSI8Dc-ig2o6KdcbS-m
 3. 写 `.v1.bak`，再原子替换。
 
 失败（非 JSON、未知字段、url 形式不对、字段类型错、写入失败）时保证原文件
-字节不变、不留半成品备份，错误写进页面 `migration_error` 或命令退出码 2。
+字节不变、不留半成品备份，错误写进页面 `migration_error` 。
 Python 与 Java 各有一组成功/失败测试。
 
 ## 8. 测试

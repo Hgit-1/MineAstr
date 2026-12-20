@@ -57,6 +57,10 @@ public final class MineAstrBridge implements WebSocket.Listener {
     private static final int SCREENSHOT_MAX_CHUNKS = 64;
 
     private final AtomicReference<WebSocket> webSocket = new AtomicReference<>();
+    // Measure upgrade plus the actual application-level configuration reply.
+    private record ConnectionSample(WebSocket socket, long startedNanos) {}
+    private final AtomicReference<ConnectionSample> connectionSample = new AtomicReference<>();
+    private final AtomicBoolean configuredOnce = new AtomicBoolean(false);
     private final AtomicBoolean connecting = new AtomicBoolean(false);
     private final AtomicLong connectionGeneration = new AtomicLong();
     private final HttpClient httpClient = HttpClient.newBuilder()
@@ -111,11 +115,13 @@ public final class MineAstrBridge implements WebSocket.Listener {
     private volatile ScheduledFuture<?> reconnectTask;
     private volatile boolean stopping;
     private volatile long startedAtMs;
+    private int reconnectAttempts;
 
     public void start(MinecraftServer server) {
         this.server = server;
         this.stopping = false;
         this.startedAtMs = System.currentTimeMillis();
+        configuredOnce.set(false);
         ensureReconnectExecutor();
         if (!MineAstrConfig.ENABLED.getAsBoolean()) {
             MineAstr.LOGGER.info("MineAstr 已被配置禁用。");
@@ -133,7 +139,7 @@ public final class MineAstrBridge implements WebSocket.Listener {
         worldMind.start(server);
         observationStream.reset();
         MineAstrLocalAgentServer.Endpoint endpoint = null;
-        if (!server.isDedicatedServer() && MineAstrConfig.ENABLE_SINGLEPLAYER_SURVIVAL.getAsBoolean()) {
+        if (MineAstrLocalAccess.enabled(server)) {
             try {
                 endpoint = localAgent.start(server);
             } catch (java.io.IOException | RuntimeException error) {
@@ -153,6 +159,7 @@ public final class MineAstrBridge implements WebSocket.Listener {
     public void stop() {
         stopping = true;
         connectionGeneration.incrementAndGet();
+        connectionSample.set(null);
         connecting.set(false);
         cancelReconnect();
         observationStream.stop();
@@ -213,7 +220,8 @@ public final class MineAstrBridge implements WebSocket.Listener {
         if (server == null || !MineAstrConfig.ENABLED.getAsBoolean()) {
             return;
         }
-        if (!isAgentPlayer(player)) agentManager.recordSocialEvent("player_chat", player.getGameProfile().getName());
+        if (agentManager.canUseAuthorityCommand(player)) return;
+        agentManager.recordSocialEvent("player_chat", player.getGameProfile().getName());
         WebSocket socket = webSocket.get();
         if (socket == null || socket.isOutputClosed()) {
             MineAstr.LOGGER.debug("MineAstr 未连接，已丢弃本条 Minecraft 聊天。");
@@ -401,6 +409,17 @@ public final class MineAstrBridge implements WebSocket.Listener {
         persistent.putString(key, version);
     }
 
+    synchronized void startPrivateAgent(MinecraftServer current) {
+        if (current != server || stopping || localAgent.active() || !MineAstrLocalAccess.enabled(current)) return;
+        try {
+            agentManager.start(current, localAgent.start(current));
+            syncAgentHumanPlayers();
+        } catch (java.io.IOException | RuntimeException error) {
+            localAgent.close();
+            throw new IllegalStateException("无法建立单人 Agent 入口", error);
+        }
+    }
+
     public synchronized void closePrivateAgent() {
         if (!localAgent.active()) return;
         localAgent.close();
@@ -533,6 +552,7 @@ public final class MineAstrBridge implements WebSocket.Listener {
         }
 
         long generation = connectionGeneration.get();
+        long started = System.nanoTime();
         httpClient
                 .newWebSocketBuilder()
                 .header("Authorization", "Bearer " + MineAstrConfig.TOKEN.get())
@@ -557,6 +577,9 @@ public final class MineAstrBridge implements WebSocket.Listener {
                         if (previous != null && previous != socket) {
                             previous.abort();
                         }
+                        MineAstr.LOGGER.debug("MineAstr connect_ms={} retries={}", (System.nanoTime() - started) / 1_000_000, reconnectAttempts);
+                        reconnectAttempts = 0;
+                        connectionSample.set(new ConnectionSample(socket, started));
                         sendHello(socket);
                         MineAstr.LOGGER.info("MineAstr 已连接到 AstrBot：{}", uri);
                     }
@@ -627,7 +650,7 @@ public final class MineAstrBridge implements WebSocket.Listener {
         if (executor == null || executor.isShutdown()) {
             return;
         }
-        int seconds = MineAstrConfig.RECONNECT_SECONDS.getAsInt();
+        int seconds = Math.min(MineAstrConfig.RECONNECT_SECONDS.getAsInt(), 1 << Math.min(10, reconnectAttempts++));
         reconnectTask = executor.schedule(this::connectNow, seconds, TimeUnit.SECONDS);
     }
 
@@ -704,6 +727,13 @@ public final class MineAstrBridge implements WebSocket.Listener {
         if ("chat".equals(type)) {
             handleChat(payload);
         } else if ("configuration".equals(type)) {
+            if (webSocket.get() != socket) return;
+            ConnectionSample sample = connectionSample.get();
+            if (sample != null && sample.socket() == socket && connectionSample.compareAndSet(sample, null)) {
+                String kind = configuredOnce.getAndSet(true) ? "reconnect" : "initial";
+                MineAstr.LOGGER.debug("MineAstr timing stage=client_configured kind={} elapsed_ms={}",
+                        kind, (System.nanoTime() - sample.startedNanos()) / 1_000_000.0);
+            }
             String displayName = trimFlatContent(
                     getString(payload, "bot_display_name", MineAstrConfig.BOT_DISPLAY_NAME.get()), 64);
             if (!displayName.isBlank()) agentManager.updateBotDisplayName(displayName);

@@ -55,6 +55,7 @@ import time
 import uuid
 from dataclasses import dataclass, field
 from pathlib import Path
+from typing import Callable
 
 TOOLS = Path(__file__).resolve().parent
 ROOT = TOOLS.parent
@@ -384,6 +385,7 @@ class ClientSpec:
     game_dir: str = ''
     log: Path = Path('/tmp/mineastr-client.log')
     title: str = 'minecraft'
+    prepare: Callable[[], None] | None = None
 
 
 def _child_env(spec: ClientSpec) -> dict:
@@ -471,8 +473,14 @@ def ensure_running(owner: str, spec: ClientSpec | None = None, timeout: float = 
                          f'world={record.get("world")!r}；等它结束不抢占',
                 'blocked_by': other, 'pid': record.get('spawn_pid')}
 
+    # Never rewrite config for an already-running/rejected client.
+    if spec.prepare:
+        spec.prepare()
     spec.log.parent.mkdir(parents=True, exist_ok=True)
     spec.cwd.mkdir(parents=True, exist_ok=True)
+    if spec.world and any(arg.startswith('@') for arg in spec.argv):
+        from client_command import prepare_options
+        prepare_options(spec.cwd)
     stream = spec.log.open('ab')
     launch_id = uuid.uuid4().hex
     try:
@@ -480,18 +488,30 @@ def ensure_running(owner: str, spec: ClientSpec | None = None, timeout: float = 
                                    env={**_child_env(spec), 'MINEASTR_CAPTURE_LAUNCH_ID': launch_id},
                                    stdout=stream, stderr=subprocess.STDOUT,
                                    start_new_session=True)
+    except OSError as error:
+        write_state(owner, status='failed', notes=str(error))
+        return {'error': f'无法启动客户端：{error}', 'stage': 'launch', 'log': str(spec.log)}
     finally:
         stream.close()
     write_state(owner, spawn_pid=process.pid, launch_id=launch_id, display=spec.display, xauthority=spec.xauthority,
                 world=spec.world, game_dir=spec.game_dir, log=str(spec.log),
                 spawned_at=time.strftime('%Y-%m-%dT%H:%M:%S%z'), status='starting', notes='')
     log_event(f'spawn owner={owner} pid={process.pid} display={spec.display} world={spec.world!r}')
-    found = window_of(spec.display, timeout=timeout, xauthority=spec.xauthority)
+    deadline = time.monotonic() + timeout
+    found = None
+    while time.monotonic() < deadline:
+        if isinstance(process.poll(), int):
+            write_state(owner, status='failed')
+            return {'error': f'客户端启动失败，退出码 {process.returncode}',
+                    'stage': 'launch', 'log': str(spec.log)}
+        found = window_of(spec.display, timeout=min(2, deadline - time.monotonic()), xauthority=spec.xauthority)
+        if found:
+            break
     if not found:
         # A client without a window never becomes usable: stop the one we just
         # started (only that pid) and report the failure.
         stop(owner, why='等待窗口超时')
-        return {'pid': process.pid, 'display': spec.display, 'error': 'window not found',
+        return {'pid': process.pid, 'display': spec.display, 'error': '等待客户端窗口超时（尚未确认游戏启动）', 'stage': 'window',
                 'log': str(spec.log), 'world': spec.world}
     write_state(owner, status='running', window_id=found[0], window=found[1],
                 last_seen=time.strftime('%Y-%m-%dT%H:%M:%S%z'))
@@ -620,7 +640,6 @@ def run_owned(owner: str, argv: list[str], *, display: str, world: str = '',
 
     root = ROOT
     game = (root / game_dir).resolve()
-    round_client.prepare_game_dir(game, (root / source_dir).resolve(), port)
     trace_path = Path(trace) if trace else PLUGIN / 'runtime-state' / 'rounds' / 'live-route.jsonl'
     trace_path.parent.mkdir(parents=True, exist_ok=True)
     log_path = Path(log) if log else Path('/tmp/mineastr-client.log')
@@ -637,11 +656,18 @@ def run_owned(owner: str, argv: list[str], *, display: str, world: str = '',
         return 1
     lease = acquire(owner, timeout=lease_seconds)
     try:
+        # Another driver could start while we were waiting for the lease.
+        if port_listening(port):
+            print(json.dumps({'owner': owner, 'stage': 'preflight',
+                              'error': f'端口 {port} 在等待客户端锁时被占用；本轮不启动'},
+                             ensure_ascii=False), flush=True)
+            return 1
         base = client_command.base_argv() or client_command.capture()
         authority = os.environ.get('XAUTHORITY') if display == os.environ.get('DISPLAY') else None
         spec = ClientSpec(argv=client_command.command_for(world, base, owner=owner), cwd=game,
                           env=client_command.client_env(display, trace_path), display=display,
-                          xauthority=authority, world=world, game_dir=str(game), log=log_path)
+                          xauthority=authority, world=world, game_dir=str(game), log=log_path,
+                          prepare=lambda: round_client.prepare_game_dir(game, (root / source_dir).resolve(), port))
         payload = ensure_running(owner, spec, timeout=wait, leased=True)
         print(json.dumps({'owner': owner, 'client': payload}, ensure_ascii=False), flush=True)
         if not payload.get('window_id'):

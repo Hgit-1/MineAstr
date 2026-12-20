@@ -55,6 +55,7 @@ import argparse
 import asyncio
 import importlib
 import json
+import math
 import os
 import subprocess
 import sys
@@ -200,7 +201,9 @@ def action_refusal(reply) -> str | None:
     that decides, and both ``gather`` and ``level`` use it.
     """
     if not isinstance(reply, dict):
-        return None
+        return '缺少服务端回执'
+    if reply.get('ok') is False or reply.get('error'):
+        return str(reply.get('error') or '服务端拒绝该动作')
     data = reply.get('data') or {}
     if not isinstance(data, dict):
         return None
@@ -251,22 +254,32 @@ class Session:
         return payload
 
     async def wait_ready(self, adapter: Adapter, timeout: float = 360):
-        deadline = time.time() + timeout
-        while time.time() < deadline:
+        deadline = time.monotonic() + timeout
+        connected = False
+        while time.monotonic() < deadline:
             if len(connections) > 1:
                 raise SystemExit('同时连接了多个世界；拒绝猜测目标')
             if connections:
+                connected = True
                 key = next(iter(connections))
                 session = (await adapter.query_survival(key, 'session')).get('data', {})
+                actual = session.get('world_name')
+                if self.world_name and actual and actual != self.world_name:
+                    raise SystemExit(f'存档不符：期望 {self.world_name!r}，实际 {actual!r}')
                 status = (await adapter.query_survival(key, 'status')).get('data', {})
                 agent = status.get('agent') or {}
-                if (session.get('available') and session.get('owner_online')
+                if (session.get('world_id') and (not self.world_name or actual == self.world_name)
+                        and session.get('available') and session.get('owner_online')
                         and not session.get('paused') and agent.get('state') == 'online'):
                     self.server_id = key
                     self.world_id = session['world_id']
                     return session, agent
             await asyncio.sleep(2)
-        raise SystemExit('客户端没有在限定时间内进入可建造状态')
+        if self.pid and not client_broker.alive(self.pid):
+            raise SystemExit(f'客户端已退出；启动/运行日志见 {self.log}')
+        if not connected:
+            raise SystemExit(f'等待客户端连接超时；启动日志见 {self.log}')
+        raise SystemExit('客户端已连接，但等待指定单人存档和 Agent 就绪超时')
 
 
 def grab(display: str, out_dir: Path, tag: str, settle: float = 1.0) -> Path:
@@ -446,34 +459,28 @@ class BuildRun:
           to pass against a stale position, which is how a 60-block-away site
           was accepted while the Bot never moved.
         """
-        try:
-            reply = await self.adapter.submit_survival_action(
-                self.session.server_id, self.session.world_id, run['run_id'],
-                runner.tokens[run['run_id']],
-                f"surv-{run['run_id']}-{uuid.uuid4().hex[:16]}", 'goto',
-                {**destination, 'dimension': 'minecraft:overworld',
-                 'tolerance': tolerance, 'timeout_seconds': seconds})
-        except Exception as error:  # noqa: BLE001
-            return {'ok': False, 'error': str(error)}
+        tid = f"surv-{run['run_id']}-{uuid.uuid4().hex[:16]}"
+        reply = await self.adapter.submit_survival_action(
+            self.session.server_id, self.session.world_id, run['run_id'], runner.tokens[run['run_id']],
+            tid, 'goto', {**destination, 'dimension': 'minecraft:overworld',
+                          'tolerance': tolerance, 'timeout_seconds': seconds})
         refusal = action_refusal(reply)
         if refusal:
             return {'ok': False, 'error': refusal, 'refused': True}
-        deadline = time.time() + seconds + 30
-        last = {}
-        state = None
-        while time.time() < deadline:
-            status = (await self.adapter.query_survival(self.session.server_id, 'status')).get('data', {})
+        deadline = time.monotonic() + seconds + 5
+        while time.monotonic() < deadline:
+            status = await runner._query(self.adapter, run, 'status')
             agent = status.get('agent') or {}
-            last = agent.get('position') or {}
-            task = agent.get('active_task') or {}
-            state = task.get('state') or state
-            if state in ('completed', 'failed', 'canceled'):
-                break
-            if arrived(last, destination, max(0, tolerance - 1)):
-                break
-            await asyncio.sleep(2)
-        return {'ok': arrived(last, destination, tolerance), 'position': last,
-                'state': state, 'message': ''}
+            tasks = [agent.get('active_task'), *(agent.get('recent_tasks') or [])]
+            task = next((t for t in tasks if t and t.get('task_id') == tid), {})
+            if task.get('state') in ('completed', 'failed', 'canceled'):
+                proof = await runner._query(self.adapter, run, 'evidence')
+                pos = proof.get('position') or {}
+                reached = pos and all(abs(pos[k] - destination[k]) <= tolerance for k in 'xyz')
+                return {'ok': bool(task['state'] == 'completed' and reached and proof.get('stable_stance')),
+                        'position': pos, 'state': task['state'], 'message': task.get('message', '')}
+            await asyncio.sleep(0.25)
+        return {'ok': False, 'error': '等待到达回执超时'}
 
     async def live_surface(self, runner, run, centre: dict, radius: int = 10) -> dict:
         """Find a flat patch the *server* confirms is buildable.
@@ -491,8 +498,6 @@ class BuildRun:
         honest until it has walked out, so that decision is reported as such
         rather than as "no site found after 260 s of walking".
         """
-        not_ground = AIR + ('leaves', 'log', 'wood', 'grass', 'fern', 'flower', 'snow_layer',
-                            'water', 'lava', 'vine', 'bamboo', 'mushroom', 'sapling', 'kelp')
         origin = {'x': int(centre['x']), 'y': int(centre['y']), 'z': int(centre['z'])}
         visited = []
         candidates = []
@@ -548,25 +553,29 @@ class BuildRun:
                                                       'z': candidate['z']}, tolerance=2, seconds=260)
             visited.append({'site': candidate, **(walked or {})})
             if not walked.get('ok'):
+                if walked.get('error') and not walked.get('refused'):
+                    return {'ok': False, 'reason': walked['error'], 'visited': visited}
                 continue
             # Levelling happens after arrival, because the scan's coordinates are
             # absolute and the Bot must be next to a cell before it can dig it.
             edits = await self.level(runner, run, candidate)
             visited[-1]['levelling'] = edits
-            observed = await runner._query(self.adapter, run, 'observe', distance=16)
-            blocks = observation_blocks(observed)
-            px, py, pz = (int(walked['position'].get(axis)) for axis in ('x', 'y', 'z'))
-            clear = sum(1 for dx in (-1, 0, 1) for dz in (-1, 0, 1)
-                        if (blocks.get(f'{px + dx},{py},{pz + dz}') or '') in AIR)
-            ground = [(f'{px + dx},{py - 1},{pz + dz}', blocks.get(f'{px + dx},{py - 1},{pz + dz}'))
-                      for dx in (-1, 0, 1) for dz in (-1, 0, 1)]
-            solid = [name for _, name in ground
-                     if name is not None and not any(marker in name for marker in not_ground)]
-            visited[-1].update({'clear_columns': clear, 'solid_ground': len(solid),
-                                'blocks_seen': len(blocks)})
-            if clear >= 6 and len(solid) >= 6:
-                return {'ok': True, 'position': walked['position'], 'blocks': blocks,
-                        'site': candidate, 'clear_columns': clear, 'visited': visited,
+            if edits['failures']:
+                return {'ok': False, 'position': walked['position'], 'blocks': {}, 'visited': visited,
+                        'reason': '整平失败，停止建造：' + edits['failures'][0]}
+            # Anchor the footprint at the surveyed centre, not an arbitrary
+            # arrival anywhere inside goto tolerance.
+            px, py, pz = (candidate[axis] for axis in 'xyz')
+            columns = [(px + dx, pz + dz) for dx in (-1, 0, 1) for dz in (-1, 0, 1)]
+            targets = {f'p{i}': dict(x=x, y=py - offset, z=z, dimension='minecraft:overworld')
+                       for i, (x, z, offset) in enumerate((x, z, h) for h in (1, 0) for x, z in columns)}
+            sample = await runner._query(self.adapter, run, 'evidence', targets=targets)
+            blocks = {f"{t['x']},{t['y']},{t['z']}": sample['blocks'][key]
+                      for key, t in targets.items() if key in sample.get('blocks', {})}
+            if (sample.get('stable_stance') and all(f'p{i}' in sample.get('supports', []) for i in range(9))
+                    and all(sample['blocks'].get(f'p{i}') == 'minecraft:air' for i in range(9, 18))):
+                return {'ok': True, 'position': dict(x=px - 1, y=py, z=pz - 1), 'blocks': blocks,
+                        'site': candidate, 'clear_columns': 9, 'visited': visited,
                         'mode': plan.get('mode'), 'levelling': edits}
         return {'ok': False, 'position': origin, 'blocks': {},
                 'mode': plan.get('mode') or 'no_site',
@@ -592,26 +601,24 @@ class BuildRun:
                     args = {'x': x, 'y': y, 'z': z, 'dimension': 'minecraft:overworld'}
                     if item:
                         args['item_id'] = item
-                    reply = await self.adapter.submit_survival_action(
-                        self.session.server_id, self.session.world_id, run['run_id'],
-                        runner.tokens[run['run_id']],
-                        f"surv-{run['run_id']}-{uuid.uuid4().hex[:16]}", key, args)
+                    ok, reason = await self.edit(runner, run, key, args, item or 'minecraft:air')
                     # A dispatch that was *accepted* is not a completed edit. The
                     # server refuses out-of-reach cells with
                     # "动作目标不在 Bot 附近的可见非禁区范围"; counting the
                     # dispatch as success made that look like a working levelling
                     # pass.
-                    refusal = action_refusal(reply)
-                    if refusal:
-                        report['failures'].append(f'{key} {x},{y},{z}: {refusal}')
+                    if not ok:
+                        report['failures'].append(f'{key} {x},{y},{z}: {reason}')
+                        return report
                     else:
                         report[kind] += 1
                 except Exception as error:  # noqa: BLE001 - report, never abort the round
                     report['failures'].append(f'{key} {x},{y},{z}: {error}')
-                await asyncio.sleep(0.6)
+                if report['failures']:
+                    return report
         return report
 
-    async def gather(self, runner, run, wanted: dict[str, int]) -> dict:
+    async def gather(self, runner, run, wanted: dict[str, int], *, protected=()) -> dict:
         """Obtain missing blocks through real actions only: dig, craft, or both.
 
         Digging a block the Bot cannot see is refused by the server, and a
@@ -631,50 +638,41 @@ class BuildRun:
             if have.get(item, 0) < count:
                 missing[item] = count - have.get(item, 0)
         report = {'wanted': wanted, 'missing_before': dict(missing), 'dug': 0,
-                  'crafted': [], 'craft_failures': [], 'dig_failures': [],
+                  'crafted': [], 'craft_failures': [], 'dig_failures': [], 'collect_failures': [],
                   'missing_after': {}}
         # Raw gathering first, so the craft steps have their inputs.
         for item in list(missing):
             short = item.split(':')[-1]
             if short not in craft_plan.RAW_SOURCES:
                 continue
-            for _ in range(30):
+            rejected = set(protected)
+            for _ in range(max(30, wanted[item] * 2)):
                 have = await self.inventory(runner, run)
-                if have.get(item, 0) >= wanted.get(item, 0):
+                before = have.get(item, 0)
+                need = wanted[item] - before
+                if need <= 0:
                     break
-                candidate = await self.dig_candidate(runner, run, short)
+                candidate = await self.dig_candidate(runner, run, short, excluded=rejected)
                 if candidate is None:
-                    report['dig_failures'].append(f'{short}: 视野内没有可采的该方块')
+                    report['dig_failures'].append(f'{short}: 视野内没有其他可采的该方块')
                     break
-                try:
-                    reply = await self.adapter.submit_survival_action(
-                        self.session.server_id, self.session.world_id, run['run_id'],
-                        runner.tokens[run['run_id']],
-                        f"surv-{run['run_id']}-{uuid.uuid4().hex[:16]}", 'dig_block', candidate)
-                    # Count only accepted digs. Round 1 reported `dug=30` while
-                    # the inventory stayed empty, because every dispatch raised
-                    # "动作目标不在 Bot 附近的可见非禁区范围" only after it was
-                    # returned; the counter incremented on the send, not on the
-                    # server saying yes.
-                    refusal = action_refusal(reply)
-                    if refusal:
-                        report['dig_failures'].append(f'{short}: {refusal}')
-                        # A refused target will be refused again; move on to the
-                        # next visible candidate instead of retrying 30 times.
-                        continue
-                    report['dug'] += 1
-                except Exception as error:  # noqa: BLE001
-                    report['dig_failures'].append(f'{short}: {error}')
-                await asyncio.sleep(1.2)
-                try:
-                    await self.adapter.submit_survival_action(
-                        self.session.server_id, self.session.world_id, run['run_id'],
-                        runner.tokens[run['run_id']],
-                        f"surv-{run['run_id']}-{uuid.uuid4().hex[:16]}", 'collect_items',
-                        dict(item_id=item, max_count=wanted[item], radius=10))
-                except Exception:  # noqa: BLE001
-                    pass
-                await asyncio.sleep(1.2)
+                rejected.add(tuple(candidate[axis] for axis in 'xyz'))
+                dug, reason = await self.edit(runner, run, 'dig_block', candidate, 'minecraft:air')
+                if not dug:
+                    report['dig_failures'].append(f'{short}: {reason}')
+                    if '超时' in reason or '避险' in reason:
+                        break
+                    continue
+                report['dug'] += 1
+                # Automatically collected items may already be in the bag.
+                if (await self.inventory(runner, run)).get(item, 0) > before:
+                    continue
+                collected, reason = await self.action_receipt(
+                    runner, run, 'collect_items', dict(item_id=item, max_count=min(16, need), radius=8))
+                if (await self.inventory(runner, run)).get(item, 0) <= before:
+                    report['collect_failures'].append(f'{short}: {reason or "服务端背包未增加"}')
+                    if not collected and ('超时' in reason or '避险' in reason):
+                        break
         # Then craft whatever is still short and is a recipe product.
         have = await self.inventory(runner, run)
         short = {item: count - have.get(item, 0) for item, count in wanted.items()
@@ -730,23 +728,33 @@ class BuildRun:
             await asyncio.sleep(1.0)
         return report
 
-    async def dig_candidate(self, runner, run, short: str) -> dict | None:
+    async def dig_candidate(self, runner, run, short: str, *, excluded=()) -> dict | None:
         """The nearest visible block the server will let the Bot dig.
 
-        Cobblestone comes from stone, so the stone family is treated as one
-        search: digging either yields the same usable building block.
+        Match the desired drop, not just a visually similar block. In
+        particular, deepslate and granite cannot supply cobblestone.
         """
         aliases = [short]
-        if short in ('cobblestone', 'stone'):
-            aliases = ['stone', 'cobblestone', 'deepslate', 'andesite', 'diorite', 'granite', 'tuff']
+        if short == 'cobblestone':
+            aliases = ['stone', 'cobblestone']
+        elif short == 'cobbled_deepslate':
+            aliases = ['deepslate', 'cobbled_deepslate']
         elif short == 'dirt':
-            aliases = ['dirt', 'grass_block', 'coarse_dirt', 'podzol']
+            aliases = ['dirt', 'grass_block', 'podzol', 'mycelium']
         observed = await runner._query(self.adapter, run, 'observe', distance=14)
+        excluded = set(excluded)
+        position = observed.get('position') or {}
+        try:
+            # Don't undermine the current stance to collect a building block.
+            x, y, z = (math.floor(position[axis]) for axis in 'xyz')
+            excluded.add((x, y - 1, z))
+        except (KeyError, TypeError, ValueError, OverflowError):
+            pass
         candidates = list((observed.get('targets') or {}).values())
         candidates += [value for value in (observed.get('visible_blocks') or [])
                        if isinstance(value, dict)]
         for value in candidates:
-            name = str(value.get('name') or '').split('/')[0]
+            name = str(value.get('name') or '').split('/')[0].removeprefix('minecraft:')
             if name not in aliases:
                 continue
             # Only natural terrain and foliage. A village wall, a chest or a bed
@@ -757,8 +765,9 @@ class BuildRun:
                 continue
             position = value.get('position') or value
             try:
-                return {'x': int(position['x']), 'y': int(position['y']), 'z': int(position['z']),
-                        'dimension': 'minecraft:overworld'}
+                coords = tuple(int(position[axis]) for axis in 'xyz')
+                if coords not in excluded:
+                    return dict(zip('xyz', coords), dimension='minecraft:overworld')
             except (KeyError, TypeError, ValueError):
                 continue
         return None
@@ -847,7 +856,9 @@ class BuildRun:
                 plan_item[key] = name
                 wanted[name] = wanted.get(name, 0) + 1
             print('  [stage] 采集', flush=True)
-            gather = await self.gather(runner, run, wanted)
+            # Levelling was already verified; don't quarry its foundation
+            # while looking for building blocks.
+            gather = await self.gather(runner, run, wanted, protected={parse_cell(key) for key in server_blocks})
             print('  [stage] 采集完成', json.dumps(gather.get('missing_after') or {}, ensure_ascii=False),
                   'dug=', gather.get('dug'), flush=True)
             result['gather'] = gather
@@ -896,7 +907,11 @@ class BuildRun:
             placed: set[str] = set()
             failed: set[str] = set()
             print('  [stage] 放置', flush=True)
+            halted = False
             for node in task['nodes']:
+                if halted:
+                    self.node_states[node['id']] = 'blocked'
+                    continue
                 steps = [step for step in node['actions'] if step.get('op') == 'place_block']
                 if not steps:
                     placed.add(node['id'])
@@ -917,6 +932,8 @@ class BuildRun:
                     else:
                         node_ok = False
                         result['failed_reasons'].append(f"{node['id']} {key}: {reason}")
+                        halted = True
+                        break
                 self.node_states[node['id']] = 'done' if node_ok else 'blocked'
                 if not node_ok:
                     failed.add(node['id'])
@@ -990,33 +1007,54 @@ class BuildRun:
     async def place(self, runner, run, key: str, item: str) -> tuple[bool, str]:
         """Dispatch one placement and decide it from the server's block table."""
         x, y, z = parse_cell(key)
+        return await self.edit(runner, run, 'place_block',
+                               dict(x=x, y=y, z=z, dimension='minecraft:overworld', item_id=item), item)
+
+    async def action_receipt(self, runner, run, op, args):
+        """Wait for this task's terminal receipt before dispatching another."""
+        tid = f"surv-{run['run_id']}-{uuid.uuid4().hex[:16]}"
         try:
             reply = await self.adapter.submit_survival_action(
                 self.session.server_id, self.session.world_id, run['run_id'],
-                runner.tokens[run['run_id']],
-                f"surv-{run['run_id']}-{uuid.uuid4().hex[:16]}", 'place_block',
-                dict(x=x, y=y, z=z, dimension='minecraft:overworld', item_id=item))
-        except Exception as error:  # noqa: BLE001
-            return False, f'派发失败：{error}'
-        data = reply.get('data') or {}
-        task = data.get('active_task') or data.get('task') or {}
-        state = task.get('state')
-        message = task.get('message') or ''
-        deadline = time.time() + 30
-        while time.time() < deadline:
-            if state in ('completed', 'failed', 'canceled'):
-                break
-            await asyncio.sleep(0.6)
-            status = (await self.adapter.query_survival(self.session.server_id, 'status')).get('data', {})
-            current = (status.get('agent') or {}).get('active_task') or {}
-            if current.get('task_id') == (task.get('task_id') or ''):
-                state = current.get('state') or state
-                message = current.get('message') or message
-            elif state is None:
-                state = current.get('state') or None
-        if state != 'completed':
-            return False, message or f'状态 {state}'
-        return True, ''
+                runner.tokens[run['run_id']], tid, op, args)
+            refusal = action_refusal(reply)
+            if refusal:
+                return False, refusal
+            data = reply.get('data') or {}
+            deadline = time.monotonic() + 30
+            while time.monotonic() < deadline:
+                agent = data.get('agent', data)
+                tasks = [agent.get('task'), agent.get('active_task'), *(agent.get('recent_tasks') or [])]
+                task = next((t for t in tasks if isinstance(t, dict) and t.get('task_id') == tid), {})
+                if task.get('state') in ('failed', 'canceled'):
+                    return False, task.get('message') or task['state']
+                if task.get('state') == 'completed':
+                    return True, ''
+                await asyncio.sleep(0.25)
+                data = await runner._query(self.adapter, run, 'status')
+            return False, '等待本次动作回执超时'
+        except (RuntimeError, ValueError, TimeoutError) as error:
+            return False, str(error)
+
+    async def edit(self, runner, run, op, args, expected):
+        target = {k: args[k] for k in ('x', 'y', 'z', 'dimension')}
+        try:
+            if op == 'place_block':
+                sample = await runner._query(self.adapter, run, 'evidence', targets={'cell': target})
+                if sample.get('stable_stance') is not True:
+                    return False, '服务端未确认当前站位有安全支撑'
+                if sample.get('blocks', {}).get('cell') != 'minecraft:air':
+                    return False, '目标格被占用或不可见'
+            ok, why = await self.action_receipt(runner, run, op, args)
+            if not ok:
+                return False, why
+            proof = await runner._query(self.adapter, run, 'evidence', targets={'cell': target})
+            actual = proof.get('blocks', {}).get('cell')
+            if actual != expected:
+                return False, f'服务端回读不符，预期 {expected}，实际 {actual or "不可见"}'
+            return True, ''
+        except (RuntimeError, ValueError, TimeoutError) as error:
+            return False, str(error)
 
 
 def summarise(result: dict) -> dict:

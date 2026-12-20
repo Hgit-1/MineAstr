@@ -73,6 +73,33 @@ class CompanionCoordinatorTests(unittest.IsolatedAsyncioTestCase):
             random_uniform=lambda low, high: low,
         )
 
+    async def test_planning_does_not_enter_the_conversation_pipeline(self):
+        from unittest.mock import AsyncMock, Mock
+        provider = Mock(text_chat=AsyncMock(return_value="plan"))
+        context = self.coordinator.context
+        context.llm_generate = AsyncMock(side_effect=AssertionError("unexpected conversation hook"))
+        context.get_provider_by_id = Mock(return_value=provider)
+        for _ in range(20):
+            await self.coordinator._generate(self.adapter, "plan")
+        self.assertEqual(provider.text_chat.await_count, 20)
+        self.assertTrue(all(c.kwargs == {"prompt": "plan", "contexts": []}
+                            for c in provider.text_chat.await_args_list))
+        context.llm_generate.assert_not_called()
+
+    async def test_only_proactive_chat_uses_the_configured_persona(self):
+        self.coordinator.config["agent_companion_persona"] = "简短、俏皮"
+        await self.coordinator.manage(
+            self.adapter, "server-a", "start", focus_player="Alex", goal="一起探索山路"
+        )
+        session = self.coordinator.sessions["server-a"]
+        planning_prompt = self.coordinator._planning_prompt(session, {}, {})
+        self.assertIn("一起探索山路", planning_prompt)
+        self.assertNotIn("简短、俏皮", planning_prompt)
+
+        self.clock_value = 1020.0
+        await self.coordinator.tick()
+        self.assertIn("陪伴发言风格：简短、俏皮", self.queries[0]["prompt"])
+
     def tearDown(self):
         self.temporary.cleanup()
 

@@ -1,15 +1,8 @@
 #!/usr/bin/env python3
 """Build the dev-client command line, once, for every launcher in ``tools/``.
 
-The classpath has ~90 bootstrap jars resolved by moddev, so the command line is
-captured once from a Gradle-launched client and cached in
-``build/moddev/clientCommand.json``.  Later launches reuse the cache, which is
-what keeps a per-round launch down to a few seconds of JVM start.
-
-Capture used to enumerate every ``net.neoforged.devlaunch.Main`` process and
-SIGTERM it, which killed other workstreams' clients.  It now starts Gradle in
-its own session and stops only that session's process tree - the processes this
-call created - and never searches by process name.
+Read ModDev's generated launch script as data. This avoids starting a
+throwaway client. Validate the JVM files before reusing a cached command.
 
 ``--quickPlaySingleplayer`` cannot be passed through ``./gradlew runClient
 --args`` on this setup (moddev puts the value where the main class belongs), so
@@ -20,7 +13,7 @@ overwrite each other's world name.
 Usage::
 
     import client_command
-    argv = client_command.command_for('Round 085', owner='main')
+    argv = client_command.command_for('Round 085', base_argv() or capture(), owner='main')
     spec = client_command.spec_for('main', argv, display=':85', world='Round 085',
                                    cwd=ROOT / 'run-main', log=Path('/tmp/client.log'))
 """
@@ -28,10 +21,9 @@ from __future__ import annotations
 
 import json
 import os
-import signal
+import shlex
 import subprocess
 import sys
-import time
 from pathlib import Path
 
 ROOT = Path(__file__).resolve().parents[1]
@@ -39,108 +31,67 @@ MODDEV = ROOT / 'build' / 'moddev'
 CACHE = MODDEV / 'clientCommand.json'
 
 
-def base_argv() -> list[str] | None:
-    """The cached JVM command line, or None when it was never captured."""
-    if not CACHE.is_file():
+def generated_argv() -> list[str] | None:
+    script = (MODDEV / 'runClient.sh').read_text(encoding='utf-8').strip()
+    if '; exec ' not in script or not script.endswith(')'):
         return None
+    argv = shlex.split(script.split('; exec ', 1)[1][:-1])
+    if len(argv) != 6 or not Path(argv[0]).is_file() or argv[4] != 'net.neoforged.devlaunch.Main':
+        return None
+    files = ('clientRunClasspath.txt', 'clientRunVmArgs.txt', 'clientRunProgramArgs.txt')
+    for index, name in zip((1, 2, 5), files):
+        if argv[index] != f'@{MODDEV / name}':
+            return None
+    folders = argv[3].removeprefix('-Dfml.modFolders=').split(os.pathsep)
+    if (not argv[3].startswith('-Dfml.modFolders=') or
+            f'mineastr%%{ROOT}/build/classes/java/main' not in folders or
+            not (ROOT / 'build/classes/java/main/com/mineastr/MineAstr.class').is_file()):
+        return None
+    if any(not part.startswith(f'mineastr%%{ROOT}/build/') for part in folders):
+        return None
+    for name in (*files, 'clientLegacyClasspath.txt'):
+        path_file = MODDEV / name
+        if not path_file.resolve().is_relative_to(MODDEV.resolve()):
+            return None
+        contents = path_file.read_text(encoding='utf-8')
+        for line in contents.splitlines():
+            for path in line.split(os.pathsep):
+                if '/build/' in path and not path.split('=', 1)[-1].strip('"').startswith(f'{ROOT}/build/'):
+                    return None
+    return argv
+
+
+def base_argv() -> list[str] | None:
+    """A cache copied from a different checkout is never usable."""
     try:
         argv = json.loads(CACHE.read_text(encoding='utf-8'))
+        return argv if argv == generated_argv() else None
     except (OSError, ValueError):
         return None
-    return argv if isinstance(argv, list) and argv else None
 
 
 def capture(timeout: float = 300.0) -> list[str]:
-    """Start Gradle's client once, read its argv, then stop only our own tree.
-
-    ``start_new_session=True`` makes this call's Gradle process the leader of a
-    new session, so ``killpg`` affects exactly the JVMs it spawned.  No other
-    workstream's client can be inside that group, which is the whole difference
-    from the old enumerate-and-SIGTERM version.
-    """
-    print('capturing the runClient command line from Gradle…', file=sys.stderr, flush=True)
-    # A reused Gradle daemon launches the JVM outside our process tree.
-    process = subprocess.Popen(['bash', './gradlew', '--offline', '--no-daemon', 'runClient'], cwd=ROOT,
-                               stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL,
-                               start_new_session=True)
-    argv = None
-    deadline = time.time() + timeout
-    try:
-        while time.time() < deadline:
-            argv = _own_tree_client_argv(process.pid)
-            if argv:
-                break
-            if process.poll() is not None:
-                break
-            time.sleep(2)
-    finally:
-        _stop_own_tree(process)
-    if not argv:
-        raise SystemExit('Gradle 没有启动客户端 JVM；请先手动运行一次 ./gradlew runClient')
     MODDEV.mkdir(parents=True, exist_ok=True)
+    log = MODDEV / 'client-command.log'
+    with log.open('w') as stream:
+        try:
+            subprocess.run(['bash', './gradlew', '--offline', 'classes', 'createClientLaunchScript'],
+                           cwd=ROOT, stdout=stream, stderr=subprocess.STDOUT, check=True, timeout=timeout)
+        except (subprocess.SubprocessError, OSError) as error:
+            raise SystemExit(f'生成客户端命令失败（未启动游戏），见 {log}: {error}') from error
+    argv = generated_argv()
+    if not argv:
+        raise SystemExit(f'客户端参数缺失或引用其他工作区，拒绝启动，见 {log}')
     CACHE.write_text(json.dumps(argv, ensure_ascii=False), encoding='utf-8')
     return argv
 
 
-def _own_tree_client_argv(root_pid: int) -> list[str] | None:
-    """A devlaunch JVM inside ``root_pid``'s process tree (and nowhere else)."""
-    for pid in _descendants(root_pid) | {root_pid}:
-        try:
-            raw = (Path('/proc') / str(pid) / 'cmdline').read_bytes().split(b'\0')
-        except OSError:
-            continue
-        argv = [part.decode('utf-8', 'replace') for part in raw if part]
-        if len(argv) > 2 and any('devlaunch.Main' in part for part in argv):
-            return argv
-    return None
-
-
-def _descendants(root_pid: int) -> set[int]:
-    """Every pid whose parent chain reaches ``root_pid``, read from /proc stat."""
-    children: dict[int, list[int]] = {}
-    for entry in Path('/proc').iterdir():
-        if not entry.name.isdigit():
-            continue
-        try:
-            stat = (entry / 'stat').read_text(encoding='utf-8', errors='replace')
-        except OSError:
-            continue
-        # Fields after the comm field: state, ppid, ...
-        tail = stat.rsplit(')', 1)[-1].split()
-        if len(tail) < 2:
-            continue
-        try:
-            children.setdefault(int(tail[1]), []).append(int(entry.name))
-        except ValueError:
-            continue
-    found: set[int] = set()
-    stack = [root_pid]
-    while stack:
-        for child in children.get(stack.pop(), []):
-            if child not in found:
-                found.add(child)
-                stack.append(child)
-    return found
-
-
-def _stop_own_tree(process: subprocess.Popen, grace: float = 30.0) -> None:
-    """Stop exactly the process group this call started."""
-    if process.poll() is not None:
-        return
-    try:
-        os.killpg(process.pid, signal.SIGTERM)
-    except OSError:
-        try:
-            process.terminate()
-        except OSError:
-            return
-    try:
-        process.wait(timeout=grace)
-    except subprocess.TimeoutExpired:
-        try:
-            os.killpg(process.pid, signal.SIGKILL)
-        except OSError:
-            process.kill()
+def prepare_options(game: Path) -> None:
+    """Skip the first-run accessibility screen only for unattended quick play."""
+    path = game / 'options.txt'
+    lines = path.read_text(encoding='utf-8').splitlines() if path.exists() else []
+    lines = [line for line in lines if not line.startswith('onboardAccessibility:')]
+    path.write_text('\n'.join([*lines, 'onboardAccessibility:false', '']), encoding='utf-8')
 
 
 def command_for(world: str | None, argv: list[str], owner: str = 'main') -> list[str]:
@@ -157,11 +108,13 @@ def command_for(world: str | None, argv: list[str], owner: str = 'main') -> list
     args_index = indexes[-1]
     command = list(argv)
     if world:
+        if Path(owner).name != owner or any(ch in world for ch in '\t\r\n"\\/'):
+            raise ValueError('无效的客户端标识或存档名')
         base = Path(argv[args_index][1:])
         quick = MODDEV / f'quickPlayArgs-{owner}.txt'
         # Java @argfiles split on whitespace, so a level folder with spaces
         # ("New World (88)") arrives as three arguments unless quoted.
-        quoted = f'"{world}"' if (' ' in world or '(' in world) else world
+        quoted = f'"{world}"'
         quick.write_text(base.read_text(encoding='utf-8')
                          + f'\n--quickPlaySingleplayer\n{quoted}\n', encoding='utf-8')
         command[args_index] = f'@{quick}'

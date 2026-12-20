@@ -1,5 +1,7 @@
 import asyncio
 import gc
+import hashlib
+import hmac
 import json
 import re
 import sys
@@ -319,6 +321,12 @@ def configure_plugin_operational_settings(config: Any) -> None:
     _runtime_state().plugin_operational_config = selected
 
 
+def bind_game_dialogue(lane, *, clear=False):
+    state = _runtime_state()
+    if not clear or getattr(state, "game_dialogue", None) is lane:
+        state.game_dialogue = None if clear else lane
+
+
 def _runtime_plugin_operational_settings() -> dict[str, Any]:
     configured = getattr(_runtime_state(), "plugin_operational_config", None)
     return dict(configured) if isinstance(configured, dict) else {}
@@ -543,6 +551,25 @@ class MinecraftConnectionManager:
             "content": content,
         }, ensure_ascii=False))
 
+    async def registered_game_origin(self, ws, server_id: str) -> bool:
+        async with self._lock:
+            meta = self._connections.get(ws)
+            return bool(meta and not ws.closed and str(meta.get("server_id")) == server_id
+                        and sum(not peer.closed and str(entry.get("server_id")) == server_id
+                                for peer, entry in self._connections.items()) == 1)
+
+    async def send_game_dialogue(self, ws, server_id: str, content: str) -> bool:
+        if not await self.registered_game_origin(ws, server_id):
+            return False
+        content = _trim_outbound_content(content, self._outbound_max_message_length)
+        if not content:
+            return False
+        await ws.send_str(json.dumps({
+            "type": "chat", "message_id": str(uuid.uuid4()),
+            "sender_name": self._bot_display_name, "content": content,
+        }, ensure_ascii=False))
+        return True
+
     async def send_pong(self, ws: web.WebSocketResponse, time_ms: int | None = None) -> None:
         await ws.send_str(json.dumps({"type": "pong", "time_ms": time_ms or int(time.time() * 1000)}))
 
@@ -574,7 +601,9 @@ class MinecraftConnectionManager:
         params: dict[str, Any] | None = None,
         timeout: float = QUERY_TIMEOUT_SECONDS,
     ) -> dict[str, Any]:
-        ws, _ = await self._select_connection(server_id)
+        ws, _ = await self._select_connection(
+            server_id, require_unique=query_type in {"agent_task", "agent_status", "agent_cancel"}
+        )
         return await self._query_ws(ws, query_type, params=params, timeout=timeout)
 
     async def query_unique_survival(self, server_id: str, query_type: str, params: dict | None = None, timeout: float = 8) -> dict:
@@ -629,7 +658,9 @@ class MinecraftConnectionManager:
                 logger.warning("MineAstr 发送 WebSocket 数据失败：%s", exc)
                 await self.unregister(ws)
 
-    async def _select_connection(self, server_id: str | None) -> tuple[web.WebSocketResponse, dict[str, Any]]:
+    async def _select_connection(
+        self, server_id: str | None, *, require_unique: bool = False
+    ) -> tuple[web.WebSocketResponse, dict[str, Any]]:
         async with self._lock:
             connections = [
                 (ws, dict(meta))
@@ -639,10 +670,13 @@ class MinecraftConnectionManager:
         if not connections:
             raise RuntimeError("当前没有已连接的 Minecraft 服务器")
         if server_id:
-            for ws, meta in connections:
-                if str(meta.get("server_id")) == server_id:
-                    return ws, meta
-            raise RuntimeError(f"未找到 server_id={server_id} 的 Minecraft 服务器")
+            connections = [(ws, meta) for ws, meta in connections if str(meta.get("server_id")) == server_id]
+            if not connections:
+                raise RuntimeError(f"未找到 server_id={server_id} 的 Minecraft 服务器")
+            if require_unique and len(connections) != 1:
+                raise RuntimeError(f"server_id={server_id} 有多个连接，无法安全确定 Agent 目标")
+        elif require_unique and len(connections) != 1:
+            raise RuntimeError("连接了多个 Minecraft 服务器，请指定唯一的 server_id")
         return connections[0]
 
     async def _query_ws(
@@ -654,6 +688,7 @@ class MinecraftConnectionManager:
     ) -> dict[str, Any]:
         if ws.closed:
             raise RuntimeError("Minecraft WebSocket 已关闭")
+        started = time.monotonic()
         message_id = str(uuid.uuid4())
         future: asyncio.Future[dict[str, Any]] = asyncio.get_running_loop().create_future()
         async with self._lock:
@@ -666,10 +701,26 @@ class MinecraftConnectionManager:
         }
         if params:
             payload.update(params)
+        outcome = "error"
         try:
             await ws.send_str(json.dumps(payload, ensure_ascii=False))
-            return await asyncio.wait_for(future, timeout=timeout)
+            dispatched = time.monotonic()
+            logger.debug("MineAstr timing stage=query_dispatch kind=%s id=%s elapsed_ms=%.3f",
+                         query_type, message_id, (dispatched - started) * 1000)
+            response = await asyncio.wait_for(future, timeout=timeout)
+            outcome = "ok" if response.get("ok") else "rejected"
+            logger.debug("MineAstr timing stage=query_receipt kind=%s id=%s outcome=%s elapsed_ms=%.3f",
+                         query_type, message_id, outcome, (time.monotonic() - dispatched) * 1000)
+            return response
+        except asyncio.TimeoutError:
+            outcome = "timeout"
+            raise
+        except asyncio.CancelledError:
+            outcome = "cancelled"
+            raise
         finally:
+            logger.debug("MineAstr timing stage=query_total kind=%s id=%s outcome=%s elapsed_ms=%.3f",
+                         query_type, message_id, outcome, (time.monotonic() - started) * 1000)
             async with self._lock:
                 self._pending_queries.pop(message_id, None)
 
@@ -685,6 +736,9 @@ class MinecraftPlatformEvent(AstrMessageEvent):
         bot_display_name: str,
     ):
         super().__init__(message_str, message_obj, platform_meta, session_id)
+        self._received_at = time.monotonic()
+        self._committed_at = None
+        self._bridge_trace_id = uuid.uuid4().hex
         self._connection_manager = connection_manager
         self._bot_display_name = bot_display_name
 
@@ -692,6 +746,8 @@ class MinecraftPlatformEvent(AstrMessageEvent):
         content = _plain_text_from_chain(message)
         if content:
             await self._connection_manager.send_chat(content, self._bot_display_name)
+            logger.debug("MineAstr timing stage=bridge_reply id=%s elapsed_ms=%.3f",
+                         self._bridge_trace_id, (time.monotonic() - self._received_at) * 1000)
         await super().send(message)
 
 
@@ -1146,6 +1202,8 @@ class MinecraftPlatformAdapter(Platform):
             timeout=15.0,
         )
         submitted_data = self._agent_response_data(submitted)
+        if isinstance(submitted_data, dict) and submitted_data.get("pending"):
+            return submitted
         task = submitted_data.get("task") if isinstance(submitted_data, dict) else None
         if not isinstance(task, dict) or not task.get("task_id"):
             return submitted
@@ -1168,11 +1226,14 @@ class MinecraftPlatformAdapter(Platform):
         deadline = time.monotonic() + timeout_seconds
         last_task: dict[str, Any] | None = None
         consecutive_status_errors = 0
-        while time.monotonic() < deadline:
+        poll_delay = min(0.1, AGENT_TASK_POLL_SECONDS)
+        while (remaining := deadline - time.monotonic()) > 0:
             try:
-                status = await self.query_agent_status(server_id)
+                status = await asyncio.wait_for(self.query_agent_status(server_id), timeout=remaining)
                 consecutive_status_errors = 0
             except Exception as exc:
+                if time.monotonic() >= deadline:
+                    break
                 consecutive_status_errors += 1
                 if consecutive_status_errors >= 3:
                     return self._merge_agent_task_result(submitted, {
@@ -1183,7 +1244,7 @@ class MinecraftPlatformAdapter(Platform):
                         "error": f"连续无法查询 Agent 任务状态：{str(exc) or exc.__class__.__name__}",
                         **({"task": last_task} if last_task is not None else {}),
                     })
-                await asyncio.sleep(AGENT_TASK_POLL_SECONDS)
+                await asyncio.sleep(max(0.0, min(AGENT_TASK_POLL_SECONDS, deadline - time.monotonic())))
                 continue
             status_data = self._agent_response_data(status)
             agent = status_data.get("agent") if isinstance(status_data, dict) else None
@@ -1192,7 +1253,8 @@ class MinecraftPlatformAdapter(Platform):
                 last_task = current
                 if str(current.get("state") or "").lower() in {"completed", "failed", "canceled"}:
                     return self._completed_agent_task_payload(submitted, current)
-            await asyncio.sleep(AGENT_TASK_POLL_SECONDS)
+            await asyncio.sleep(max(0.0, min(poll_delay, deadline - time.monotonic())))
+            poll_delay = min(AGENT_TASK_POLL_SECONDS, poll_delay * 2)
         return self._merge_agent_task_result(submitted, {
             "ok": False,
             "pending": True,
@@ -1268,8 +1330,12 @@ class MinecraftPlatformAdapter(Platform):
             return max(180.0, pickup_budget + 60.0)
         return 180.0
 
-    async def cancel_agent_task(self, server_id: str | None = None) -> dict[str, Any]:
-        return await self.connection_manager.query("agent_cancel", server_id, timeout=8.0)
+    async def cancel_agent_task(
+        self, server_id: str | None = None, *, approved_by_admin: bool = False
+    ) -> dict[str, Any]:
+        return await self.connection_manager.query(
+            "agent_cancel", server_id, params={"approved_by_admin": bool(approved_by_admin)}, timeout=8.0
+        )
 
     async def manage_agent_waypoint(
         self, server_id: str | None, action: str, **values: Any
@@ -1287,11 +1353,21 @@ class MinecraftPlatformAdapter(Platform):
         }
 
     async def _handle_websocket(self, request: web.Request) -> web.StreamResponse:
+        link = request.headers.get("X-MineAstr-Link")
+        if link:
+            if not self.consume_local_link(link, request.remote):
+                return web.Response(status=401)
+            return web.Response(text=self.token, headers={"Cache-Control": "no-store"})
         if not self._authorized(request):
             return web.Response(status=401, text="未授权")
 
+        if request.headers.get("X-MineAstr-Probe") == "1":
+            return web.Response(text=str(PROTOCOL_VERSION), headers={"Cache-Control": "no-store"})
+        upgrade_started = time.monotonic()
         ws = web.WebSocketResponse(heartbeat=30, max_msg_size=self.websocket_max_message_bytes)
         await ws.prepare(request)
+        logger.debug("MineAstr timing stage=ws_upgrade elapsed_ms=%.3f",
+                     (time.monotonic() - upgrade_started) * 1000)
         logger.info("MineAstr WebSocket 客户端已连接：%s", request.remote)
 
         try:
@@ -1305,7 +1381,23 @@ class MinecraftPlatformAdapter(Platform):
             logger.info("MineAstr WebSocket 客户端已断开")
         return ws
 
+    def issue_local_link(self, code: str) -> None:
+        if self.host not in {"127.0.0.1", "localhost"} or self.token in {"", "change-me"}:
+            raise ValueError("仅本机可速配")
+        self._local_link = (hashlib.sha256(code.encode()).digest(), time.monotonic() + 120)
+
+    def consume_local_link(self, code: str, remote: str | None) -> bool:
+        ticket = getattr(self, "_local_link", None)
+        if (self.host not in {"127.0.0.1", "localhost"} or remote not in {"127.0.0.1", "::1"}
+                or not ticket or time.monotonic() >= ticket[1]
+                or not hmac.compare_digest(ticket[0], hashlib.sha256(code.encode()).digest())):
+            return False
+        self._local_link = None
+        return True
+
     def _authorized(self, request: web.Request) -> bool:
+        if self.token in {"", "change-me"} and self.host not in {"127.0.0.1", "localhost", "::1"}:
+            return False
         if not self.token:
             return True
         expected = f"Bearer {self.token}"
@@ -1327,7 +1419,7 @@ class MinecraftPlatformAdapter(Platform):
                 await self._handle_hello(ws, payload)
             elif payload_type == "chat":
                 await self.connection_manager.mark_seen(ws)
-                await self._handle_chat(payload)
+                await self._handle_chat(payload, socket=ws)
             elif payload_type == "ping":
                 await self.connection_manager.mark_seen(ws)
                 await self.connection_manager.send_pong(ws, payload.get("time_ms"))
@@ -1349,12 +1441,15 @@ class MinecraftPlatformAdapter(Platform):
         if protocol != PROTOCOL_VERSION:
             await self.connection_manager.send_error(ws, f"不支持的协议版本：{protocol}")
             return
+        configuration_started = time.monotonic()
         await self.connection_manager.register(ws, payload)
         await ws.send_json({
             "type": "configuration",
             "protocol": PROTOCOL_VERSION,
             "bot_display_name": self.bot_display_name,
         })
+        logger.debug("MineAstr timing stage=hello_configuration elapsed_ms=%.3f",
+                     (time.monotonic() - configuration_started) * 1000)
         try:
             from .knowledge import get_knowledge_coordinator
 
@@ -1395,13 +1490,32 @@ class MinecraftPlatformAdapter(Platform):
             payload.get("server_name", "Minecraft Server"),
         )
 
-    async def _handle_chat(self, payload: dict[str, Any]) -> None:
+    async def _handle_chat(self, payload: dict[str, Any], *, socket=None) -> None:
+        received = time.monotonic()
         content = _trim_content(payload.get("content"), self.max_message_length)
-        if not content:
+        if not content or payload.get("source") == "mineastr_agent":
             return
         is_server_event = str(payload.get("message_kind") or "") == "server_event"
         if is_server_event and not self.server_event_push_enabled:
             return
+        if not is_server_event:
+            _, wake, target = self._parse_minecraft_message(content)
+            words = wake[1:].split(maxsplit=1) if target else []
+            if words and words[0].casefold() in {"聊", "talk"}:
+                # Keep dedicated messages out of primary chat even during reload
+                # or when no game provider is configured.
+                lane = getattr(_runtime_state(), "game_dialogue", None)
+                if lane is None or not lane.provider_id:
+                    return
+                text = words[1] if len(words) == 2 else ""
+                server_id = str(payload.get("server_id") or "")
+                player_uuid = str(payload.get("player_uuid") or "")
+                origin = getattr(self.connection_manager, "registered_game_origin", None)
+                if text.strip() and socket is not None and callable(origin) and await origin(socket, server_id):
+                    lane.submit(server_id, player_uuid, text.strip(),
+                                lambda line: self.connection_manager.send_game_dialogue(socket, server_id, line))
+                # Never send dedicated chat to the main history or its memory hooks.
+                return
         try:
             from .knowledge import get_knowledge_coordinator
 
@@ -1428,7 +1542,13 @@ class MinecraftPlatformAdapter(Platform):
             connection_manager=self.connection_manager,
             bot_display_name=self.bot_display_name,
         )
+        event._received_at = received
+        if callable(getattr(event, "set_extra", None)):
+            event.set_extra("mineastr_source", "server_event" if is_server_event else "player")
+        event._committed_at = time.monotonic()
         self.commit_event(event)
+        logger.debug("MineAstr timing stage=bridge_ingress id=%s elapsed_ms=%.3f",
+                     event._bridge_trace_id, (event._committed_at - received) * 1000)
 
     def _convert_chat(self, payload: dict[str, Any], content: str) -> AstrBotMessage:
         message = AstrBotMessage()

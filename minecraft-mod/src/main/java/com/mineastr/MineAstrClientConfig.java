@@ -58,6 +58,10 @@ public final class MineAstrClientConfig {
                     "超过限制时客户端会自动降低质量和尺寸后再发送。")
             .defineInRange("screenshotMaxBytes", 1048576, 8192, 1572864);
 
+    static final ModConfigSpec.ConfigValue<java.util.List<? extends String>> LOCAL_AGENT_WORLDS = BUILDER
+            .defineListAllowEmpty("localAgentWorlds", java.util.List.of(),
+                    value -> value instanceof String text && text.matches("[a-f0-9-]{36}:(OFF|COMPANION|SURVIVAL)"));
+
     static final ModConfigSpec SPEC = BUILDER.build();
 
     private MineAstrClientConfig() {

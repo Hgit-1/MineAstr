@@ -2705,6 +2705,14 @@ async function mineDescent(bot, options) {
     // A real face at the last landing still wins; only blind work is capped.
     const visible = visibleIronAt(bot, options, route.reported)
     if (visible) return handOffIron(visible, feet)
+    // Remember only a face previously seen by raycast. Never use buried
+    // chunk IDs to choose a direction for excavation.
+    const glimpse = visibleExposedOre(bot, options, 'iron_ore', route.reported)
+    if (glimpse) route.lastGlimpse = glimpse
+    if (route.lastGlimpse && !route.checkedGlimpse) {
+      const seen = await reopenSight(bot, options, route)
+      if (seen) return handOffIron(seen, feet)
+    }
     const open = galleryStep(bot, options, feet, route)
     if (open) {
       const risk = caveRisk(bot)
@@ -3094,8 +3102,48 @@ function peelTarget(bot, options, eye, ore, occluders, excluded, route = null) {
   return cell
 }
 
-// The former ore-directed peel is deliberately not part of live descent.
-// The pure geometry helper above is kept for historical replay tests.
+// Live descent may re-open sight of a previously raycast-confirmed face only.
+// It never uses a hidden ore coordinate to choose or revalidate an excavation.
+async function reopenSight(bot, options, route) {
+  const ore = route.lastGlimpse
+  if (!ore || !options.digSoil || route.checkedGlimpse) return null
+  const eye = eyePosition(bot)
+  const centre = ore.offset(.5, .5, .5)
+  if (centre.distanceTo(eye) > PEEL_REACH || !mayMine(bot.health) || !bot.entity.onGround) return null
+  const choose = () => {
+    const current = eyePosition(bot)
+    const blockers = occlusionCells(bot, current, centre)
+    const cell = peelTarget(bot, options, current, ore, blockers, route.reported, route)
+    return cell && mayMine(bot.health) && bot.entity.onGround && stairCutAllowed(bot, cell, options, true, true)
+      ? cell : null
+  }
+  const cell = choose()
+  if (!cell) return null
+  route.checkedGlimpse = true
+  const started = performance.now()
+  let seen = null
+  let outcome = 'not_cleared'
+  try {
+    // A rejected optional peek must not discard the real return route.
+    // Cancellation still propagates via the active-task guard.
+    try {
+      await options.digSoil(cell, () => Boolean(choose()?.equals(cell)))
+    } catch (_) {
+      options.assertActive()
+      outcome = 'cut_rejected'
+      return null
+    }
+    options.assertActive()
+    if (AIR.has(bot.blockAt(cell)?.name)) {
+      seen = visibleIronAt(bot, options, route.reported)
+      outcome = seen ? 'iron_visible' : 'no_visible_iron'
+    }
+    return seen
+  } finally {
+    options.emit?.({ type: 'survival_sight_recheck', position: cell, seen: Boolean(seen), outcome,
+      elapsed_ms: Math.round(performance.now() - started) })
+  }
+}
 
 const SURVEY_LOG_NAMES = ['oak', 'birch', 'spruce', 'dark_oak', 'acacia', 'jungle', 'mangrove', 'cherry']
   .map(wood => `${wood}_log`)
@@ -4879,4 +4927,4 @@ async function executeSurvivalAction(bot, type, args, options) {
 }
 
 module.exports = { SURVIVAL_ACTIONS, executeSurvivalAction, framePositions, canProbeSoil, isSupportingBot, validDrop,
-  treadSupportCell, navigationCanBreak, descentStart, peelTarget, occlusionCells, scaffoldPassage, PEEL_REACH, visibleVeinNeighbor }
+  treadSupportCell, navigationCanBreak, descentStart, reopenSight, peelTarget, occlusionCells, scaffoldPassage, PEEL_REACH, visibleVeinNeighbor }

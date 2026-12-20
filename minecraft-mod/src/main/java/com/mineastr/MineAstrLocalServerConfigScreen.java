@@ -85,7 +85,10 @@ public final class MineAstrLocalServerConfigScreen extends Screen {
         addRenderableWidget(serverNameField);
 
         int buttonY = top + PANEL_HEIGHT - 30;
-        int buttonWidth = Math.min(126, (panelWidth - 36) / 3);
+        int buttonWidth = (panelWidth - 42) / 4;
+        addRenderableWidget(Button.builder(Component.literal("Link 配对"), button ->
+                minecraft.setScreen(new MineAstrLinkScreen(this, websocketUrl, serverId, serverName, token)))
+                .bounds(left + 18 + buttonWidth, buttonY, buttonWidth, 20).build());
         addRenderableWidget(Button.builder(Component.translatable("screen.mineastr.config.reset"), button -> resetDefaults())
                 .bounds(left + 12, buttonY, buttonWidth, 20).build());
         addRenderableWidget(Button.builder(Component.translatable("gui.cancel"), button -> onClose())
@@ -100,6 +103,15 @@ public final class MineAstrLocalServerConfigScreen extends Screen {
         field.setValue(value == null ? "" : value);
         field.setTextShadow(false);
         return field;
+    }
+
+    void acceptLink(String url, String credential, String id, String name) {
+        websocketUrl = url;
+        token = credential;
+        serverId = id;
+        if (!name.isBlank()) serverName = name;
+        localWorldEnabled = true;
+        validationMessage = Component.literal("已验证，请保存并返回。进入存档后发送 @AstrBot 你好");
     }
 
     private void resetDefaults() {

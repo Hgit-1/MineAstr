@@ -77,6 +77,9 @@ public final class MineAstrConfigScreen extends Screen {
                 value -> maxBytes = roundToStep((int) Math.round(value), 1024),
                 value -> (roundToStep((int) Math.round(value), 1024) / 1024) + " KiB"));
 
+        addRenderableWidget(Button.builder(Component.literal("单人 Agent"), button ->
+                minecraft.setScreen(new MineAstrLocalAgentScreen(this)))
+                .bounds(left + panelWidth - 98, top + 5, 86, 18).build());
         int buttonY = top + PANEL_HEIGHT - 30;
         int buttonGap = 6;
         int buttonWidth = (panelWidth - 24 - buttonGap * 3) / 4;

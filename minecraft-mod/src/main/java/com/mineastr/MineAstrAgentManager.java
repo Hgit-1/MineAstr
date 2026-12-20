@@ -569,6 +569,9 @@ public final class MineAstrAgentManager implements AutoCloseable {
                         MineAstr.LOGGER.info("MineAstr Agent 闲置断开已触发：idle_seconds={} last_task={}",
                                 payload.has("idle_seconds") ? payload.get("idle_seconds").getAsInt() : -1,
                                 lastTask);
+                    } else if ("survival_sight_recheck".equals(type)) {
+                        MineAstr.LOGGER.info("MineAstr survival_sight_recheck seen={} elapsed_ms={} position={}",
+                                payload.get("seen"), payload.get("elapsed_ms"), payload.get("position"));
                     } else if (type.startsWith("survival_exit_") || type.startsWith("survival_tread_")
                             || type.startsWith("survival_route_")
                             || "survival_descent_turned".equals(type)
@@ -1767,6 +1770,7 @@ public final class MineAstrAgentManager implements AutoCloseable {
         }
         if (!"/task".equals(endpoint)) return;
         if (!MineAstrConfig.AGENT_FULL_AUTONOMY.getAsBoolean()
+                && !(localCompanionMode && MineAstrLocalAccess.mode(server) != MineAstrLocalAccess.Mode.OFF)
                 && (!body.has("approved_by_admin") || !body.get("approved_by_admin").getAsBoolean())) {
             throw new IllegalStateException("服务端已关闭 Agent 完全自主模式；任务需要管理员审批。");
         }

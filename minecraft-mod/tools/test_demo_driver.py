@@ -331,7 +331,7 @@ class RuntimeIdentity(unittest.TestCase):
         # contain the previous build.
         self.assertIn(identity['sources_match'], (True, False))
         if identity['sources_match']:
-            self.assertEqual(identity['source_files'], 27,
+            self.assertEqual(identity['source_files'], len(list((self.driver.MOD_ROOT / 'src/agent').glob('*.js'))),
                              'the deployed runtime covers every top-level .js')
 
 

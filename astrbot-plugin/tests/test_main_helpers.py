@@ -252,6 +252,30 @@ class MainHelperTests(unittest.IsolatedAsyncioTestCase):
 
         self.assertIn("不是玩家发言", request.system_prompt)
 
+    async def test_chat_keeps_recalled_memory_on_its_own_request(self):
+        from unittest.mock import Mock
+        plugin = object.__new__(MAIN.MineAstrPlugin)
+        plugin._companion = Mock()
+        event = types.SimpleNamespace(
+            message_str="跟我走",
+            get_platform_id=lambda: "minecraft",
+            message_obj=types.SimpleNamespace(raw_message={
+                "server_id": "server-a",
+                "minecraft_mentioned_bot": True,
+            }),
+        )
+        request = types.SimpleNamespace(
+            system_prompt="本轮正常聊天。RECALLED_MEMORY_SENTINEL",
+            func_tool=None,
+            tools=None,
+        )
+
+        await plugin.mineastr_on_llm_request(event, request)
+
+        self.assertIn("RECALLED_MEMORY_SENTINEL", request.system_prompt)
+        self.assertIn("被点名回复", request.system_prompt)
+        self.assertEqual([], plugin._companion.mock_calls)
+
     async def test_agent_admin_approval_blocks_non_admin_task(self):
         calls = []
 
@@ -274,12 +298,33 @@ class MainHelperTests(unittest.IsolatedAsyncioTestCase):
         self.assertFalse(json.loads(result.split("\n", 1)[1])["ok"])
         self.assertEqual([], calls)
 
+    async def test_steer_prefix_accepts_recognized_alias_but_never_grants_permission(self):
+        from unittest.mock import AsyncMock
+        adapter = types.SimpleNamespace(bot_display_name="Aria", submit_agent_task=AsyncMock(return_value={"ok": True}))
+        plugin = object.__new__(MAIN.MineAstrPlugin)
+        plugin._minecraft_adapter = lambda: adapter
+        plugin._config = {"agent_controllers": "minecraft:allowed"}
+        raw = {"server_id": "one", "player_uuid": "guest", "content": "@助手 ST 跟我", "minecraft_mentioned_bot": True}
+        event = types.SimpleNamespace(
+            is_admin=lambda: False, get_platform_id=lambda: "minecraft", message_str="/ST 跟我",
+            message_obj=types.SimpleNamespace(raw_message=raw),
+        )
+        result = await plugin.mineastr_submit_agent_task(event, "wait")
+        self.assertTrue(json.loads(result.split("\n", 1)[1])["ok"])
+        args = adapter.submit_agent_task.await_args.args
+        self.assertFalse(args[4])
+        self.assertEqual("true", args[5]["explicit_steer"])
+        self.assertNotIn("authorized_controller", args[5])
+        raw["player_uuid"] = "allowed"
+        await plugin.mineastr_submit_agent_task(event, "wait")
+        self.assertEqual("true", adapter.submit_agent_task.await_args.args[5]["authorized_controller"])
+
     async def test_agent_cancel_is_available_without_admin_approval(self):
         calls = []
 
         class Adapter:
-            async def cancel_agent_task(self, server_id):
-                calls.append(server_id)
+            async def cancel_agent_task(self, server_id, *, approved_by_admin):
+                calls.append((server_id, approved_by_admin))
                 return {"ok": True, "canceled": True}
 
         plugin = object.__new__(MAIN.MineAstrPlugin)
@@ -292,7 +337,10 @@ class MainHelperTests(unittest.IsolatedAsyncioTestCase):
         result = await plugin.mineastr_cancel_agent_task(event)
 
         self.assertTrue(json.loads(result.split("\n", 1)[1])["ok"])
-        self.assertEqual(["server-a"], calls)
+        self.assertEqual([("server-a", False)], calls)
+        event.is_admin = lambda: True
+        await plugin.mineastr_cancel_agent_task(event)
+        self.assertEqual(("server-a", True), calls[-1])
 
     async def test_furnace_process_requires_explicit_irreversible_confirmation(self):
         calls = []

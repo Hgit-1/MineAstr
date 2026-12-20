@@ -1,6 +1,7 @@
 import asyncio
 import base64
 import inspect
+import secrets
 import json
 import re
 import time
@@ -118,6 +119,11 @@ class MineAstrPlugin(Star):
         )
 
         configure_plugin_operational_settings(self._config)
+        from .game_dialogue import GameDialogueLane
+        from .minecraft_adapter import bind_game_dialogue
+
+        self._game_dialogue = GameDialogueLane(context, self._config)
+        bind_game_dialogue(self._game_dialogue)
 
     async def initialize(self):
         names = sorted(name for name in dir(self) if name.startswith("mineastr_") and name != "mineastr_on_llm_request")
@@ -194,11 +200,12 @@ class MineAstrPlugin(Star):
     def _register_link_web(self) -> None:
         """配对页。AstrBot 视图外也可用 `python -m views.link.link_page` 单独起服务。"""
         register_api = getattr(self.context, "register_web_api", None)
-        if not callable(register_api):
-            return
         try:
             from astrbot.api import web  # noqa: F401
+            if not callable(register_api):
+                raise ImportError
         except ImportError:
+            logger.info("当前 AstrBot 未提供配对视图接口，请在插件目录执行 python -m views.link.link_page")
             return
         self._link_service = None
         prefix = "/astrbot_plugin_mineastr/link"
@@ -217,40 +224,73 @@ class MineAstrPlugin(Star):
                 from views.link import link_page
             except ImportError:
                 return None
-        self._link_service = link_page.LinkPageService(link_page.codec.endpoint_store_path(Path.cwd()))
+        self._link_service = link_page.LinkPageService(link_page.codec.endpoint_store_path(Path.cwd()), protocol=1)
         return self._link_service
 
     async def _link_page_state(self):
-        from astrbot.api.web import error_response, json_response
+        from astrbot.api.web import error_response, json_response, request
 
+        if not request.username:
+            return error_response("需要 AstrBot 后台登录", status_code=401)
         service = self._link_service_or_none()
         if service is None:
             return error_response("配对页模块不可用", status_code=503)
-        return json_response(service.state(), headers={"Cache-Control": "no-store"})
+        state = service.state()
+        adapter = self._minecraft_adapter()
+        if adapter:
+            local = adapter.host in ("127.0.0.1", "localhost")
+            docker = Path("/.dockerenv").exists()
+            state.update(defaults=dict(host="" if docker or adapter.host in ("0.0.0.0", "::") else
+                                       ("127.0.0.1" if local else adapter.host),
+                                       port=adapter.port, path=adapter.path, proto=1),
+                         deployment="Docker" if docker else "同机" if local else "远程",
+                         quick_available=local and not docker and adapter.token not in ("", "change-me"),
+                         connected=adapter.connection_manager.connected_count,
+                         version=MINEASTR_VERSION)
+        else:
+            state.update(deployment="未配置消息平台", quick_available=False, connected=0,
+                         version=MINEASTR_VERSION)
+        return json_response(state, headers={"Cache-Control": "no-store"})
 
     async def _link_page_generate(self):
         from astrbot.api.web import error_response, json_response, request
 
+        if not request.username:
+            return error_response("需要 AstrBot 后台登录", status_code=401)
         service = self._link_service_or_none()
         if service is None:
             return error_response("配对页模块不可用", status_code=503)
         payload = await request.json()
         if not isinstance(payload, dict):
             return error_response("请求必须为 JSON 对象", status_code=400)
+        adapter = self._minecraft_adapter()
+        quick = payload.get("quick") == "on"
+        if quick:
+            if (not adapter or Path("/.dockerenv").exists() or adapter.host not in ("localhost", "127.0.0.1")
+                    or adapter.token in ("", "change-me")):
+                return error_response("速配仅限本机已启用随机 Token 的平台", status_code=400)
+            payload.update(host="127.0.0.1", port=adapter.port, path=adapter.path, token=adapter.token, proto=1)
+        elif str(payload.get("host", "")) not in {"127.0.0.1", "localhost"} and not str(payload.get("passphrase") or "").strip():
+            return error_response("远程配对需要口令，请另行传递 Token", status_code=400)
         status, data = await asyncio.to_thread(service.generate, payload)
-        return json_response(data, status_code=status)
+        if quick and data.get("ok"):
+            adapter.issue_local_link(data["code"])
+            data["note"] = "仅限本机使用，配对码可在 120 秒内领取一次凭据，请勿转发。"
+        return json_response(data, status_code=status, headers={"Cache-Control": "no-store"})
 
     async def _link_page_import(self):
         from astrbot.api.web import error_response, json_response, request
 
+        if not request.username:
+            return error_response("需要 AstrBot 后台登录", status_code=401)
         service = self._link_service_or_none()
         if service is None:
             return error_response("配对页模块不可用", status_code=503)
         payload = await request.json()
         if not isinstance(payload, dict):
             return error_response("请求必须为 JSON 对象", status_code=400)
-        status, data = service.import_code(payload)
-        return json_response(data, status_code=status)
+        status, data = await asyncio.to_thread(service.import_code, payload)
+        return json_response(data, status_code=status, headers={"Cache-Control": "no-store"})
 
     async def _survival_control(self):
         from astrbot.api.web import error_response, json_response, request
@@ -431,6 +471,8 @@ class MineAstrPlugin(Star):
             "enable": True,
             "id": MINECRAFT_PLATFORM_ID,
         })
+        if platform_config.get("token") in (None, "", "change-me"):
+            platform_config["token"] = secrets.token_urlsafe(32)
         return platform_config
 
     @staticmethod
@@ -455,6 +497,10 @@ class MineAstrPlugin(Star):
 
     async def terminate(self):
         self._survival_web_active = False
+        from .minecraft_adapter import bind_game_dialogue
+
+        bind_game_dialogue(self._game_dialogue, clear=True)
+        await self._game_dialogue.close()
         await self._survival.close()
         await self._worldmind.close()
         await self._companion.close()
@@ -472,13 +518,18 @@ class MineAstrPlugin(Star):
         if platform_id != "minecraft" and not any(keyword in text for keyword in MINEASTR_EXTERNAL_HINT_KEYWORDS):
             return
 
+        committed = getattr(event, "_committed_at", None)
+        trace_id = getattr(event, "_bridge_trace_id", None)
+        if isinstance(committed, (int, float)) and trace_id:
+            logger.debug("MineAstr timing stage=event_to_llm_hook id=%s elapsed_ms=%.3f",
+                         trace_id, (time.monotonic() - committed) * 1000)
         current_prompt = getattr(request, "system_prompt", "") or ""
-        if current_prompt:
-            self._companion.remember_persona(
-                str(raw_message.get("server_id") or "minecraft"), current_prompt
-            )
+        # The assembled prompt can include recalled memory from other plugins.
+        # Keep it on this chat request; never give it to background tasks.
         prompt_parts = [current_prompt] if current_prompt else []
         if raw_message.get("minecraft_mentioned_bot"):
+            prompt_parts.append("用户新指令应结合当前状态重新规划。已排队、等待安全中断点或已转向只表示调度状态，"
+                                "请原样告知，不要重复提交或主动取消别人的任务。")
             prompt_parts.append(
                 "这是 Minecraft 群聊里用户通过 @ 方式直接唤醒你的消息，请优先按“被点名回复”的方式直接接话，不要把它当成普通闲聊。"
             )
@@ -1246,9 +1297,28 @@ class MineAstrPlugin(Star):
             args["distance"] = max(1, min(8, int(distance)))
         target = server_id.strip() or str(self._event_raw_message(event).get("server_id") or "").strip() or None
         try:
+            identity = self._requester_identity(event)
+            raw = self._event_raw_message(event)
+            config = getattr(self, "_config", {}) or {}
+            controllers = {v.strip() for v in str(config.get("agent_controllers", "")).split(",") if v.strip()}
+            if f"{identity['requester_platform']}:{identity['requester_id']}" in controllers:
+                identity["authorized_controller"] = "true"
+            prefix = str(config.get("agent_steer_prefix", "ST")).strip()
+            name = str(getattr(adapter, "bot_display_name", "AstrBot"))
+            message = str(raw.get("content") or getattr(event, "message_str", "") or "").strip()
+            direct = prefix and re.match(r"^@" + re.escape(name) + r"\s+" + re.escape(prefix) + r"\s+\S",
+                                         message, re.I)
+            # The adapter already resolved the mention against its aliases. Its
+            # normalized message drops the mention and prepends the wake slash.
+            alias = (prefix and identity["requester_platform"] == "minecraft"
+                     and raw.get("minecraft_mentioned_bot") is True
+                     and re.match(r"^/?" + re.escape(prefix) + r"\s+\S",
+                                  str(getattr(event, "message_str", "") or "").strip(), re.I))
+            if direct or alias:
+                identity["explicit_steer"] = "true"
             payload = await adapter.submit_agent_task(
                 target, selected, args, task_id, await self._event_is_admin(event),
-                self._requester_identity(event), bool(confirm_irreversible),
+                identity, bool(confirm_irreversible),
             )
         except Exception as exc:
             logger.warning("MineAstr 提交 Agent 任务失败：%s", exc)
@@ -1493,7 +1563,7 @@ class MineAstrPlugin(Star):
 
     @filter.llm_tool(name="mineastr_cancel_agent_task")
     async def mineastr_cancel_agent_task(self, event: AstrMessageEvent, server_id: str = "") -> str:
-        """立即取消 AI 玩家当前任务；紧急停止不需要管理员审批。
+        """立即取消 AI 玩家当前任务；MineAstr 托管服的紧急停止不需要审批，外服仅管理员可取消。
 
         Args:
             server_id(str): 可选服务器 ID；单服时留空。
@@ -1503,7 +1573,7 @@ class MineAstrPlugin(Star):
             return "MineAstr minecraft 平台适配器未启用或版本过旧，无法停止 Agent。"
         target = server_id.strip() or str(self._event_raw_message(event).get("server_id") or "").strip() or None
         try:
-            payload = await adapter.cancel_agent_task(target)
+            payload = await adapter.cancel_agent_task(target, approved_by_admin=await self._event_is_admin(event))
         except Exception as exc:
             logger.warning("MineAstr 取消 Agent 任务失败：%s", exc)
             payload = {"ok": False, "error": str(exc) or exc.__class__.__name__}

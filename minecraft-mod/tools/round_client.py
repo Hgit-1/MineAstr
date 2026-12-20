@@ -28,6 +28,7 @@ import json
 import os
 import re
 import shutil
+import secrets
 import sys
 from pathlib import Path
 
@@ -68,7 +69,8 @@ def prepare_game_dir(path: Path, source: Path, port: int) -> None:
             return {'agent-runtime'}
         return set()
 
-    shutil.copytree(source / 'config', path / 'config', ignore=ignored_config_entries)
+    if (source / 'config').is_dir():
+        shutil.copytree(source / 'config', path / 'config', ignore=ignored_config_entries)
     for name in ('options.txt', 'usercache.json', 'usernamecache.json'):
         if (source / name).is_file():
             shutil.copy2(source / name, path / name)
@@ -77,22 +79,24 @@ def prepare_game_dir(path: Path, source: Path, port: int) -> None:
 
 def apply_config(path: Path, port: int) -> None:
     config = path / 'config'
-    common = config / 'mineastr-common.toml'
-    if common.is_file():
-        text = common.read_text(encoding='utf-8')
-        text = re.sub(r'websocketUrl = "ws://[^"]*"', f'websocketUrl = "ws://127.0.0.1:{port}/ws"', text)
-        common.write_text(text, encoding='utf-8')
+    config.mkdir(parents=True, exist_ok=True)
     for name, wanted in REQUIRED.items():
         target = config / name
-        if not target.is_file():
-            continue
-        lines = target.read_text(encoding='utf-8').splitlines()
-        for key, value in wanted.items():
+        lines = target.read_text(encoding='utf-8').splitlines() if target.exists() else []
+        settings = dict(wanted)
+        if name == 'mineastr-common.toml':
+            settings['websocketUrl'] = f'"ws://127.0.0.1:{port}/ws"'
+            if not any(re.match(r'^token\s*=', line) and line.split('=', 1)[1].strip(' "')
+                       not in ('', 'change-me') for line in lines):
+                settings['token'] = f'"{secrets.token_urlsafe(32)}"'
+        for key, value in settings.items():
             pattern = re.compile(rf'^{key}\s*=\s*.*$')
             for index, line in enumerate(lines):
                 if pattern.match(line):
                     lines[index] = f'{key} = {value}'
                     break
+            else:
+                lines.insert(0, f'{key} = {value}')
         target.write_text('\n'.join(lines) + '\n', encoding='utf-8')
 
 
@@ -115,7 +119,6 @@ def main():
     args = cli.parse_args()
 
     game_dir = (ROOT / args.game_dir).resolve()
-    prepare_game_dir(game_dir, (ROOT / args.source_dir).resolve(), args.port)
     trace = Path(args.trace) if args.trace else PLUGIN / 'runtime-state' / 'rounds' / 'live-route.jsonl'
     trace.parent.mkdir(parents=True, exist_ok=True)
     args.log.parent.mkdir(parents=True, exist_ok=True)
@@ -136,28 +139,23 @@ def main():
             argv=client_command.command_for(args.world, argv, owner=args.owner),
             cwd=game_dir, env=client_command.client_env(args.display, trace),
             display=args.display, world=args.world, game_dir=str(game_dir),
-            log=args.log)
+            log=args.log,
+            prepare=lambda: prepare_game_dir(game_dir, (ROOT / args.source_dir).resolve(), args.port))
         payload = client_broker.ensure_running(args.owner, spec, timeout=args.wait, leased=True)
-        written = client_broker.write_state(args.owner, display=args.display,
-                                          world=args.world, game_dir=str(game_dir),
-                                          log=str(args.log))
+        # The broker alone records the running client's identity. In
+        # particular, a refusal must not rename another task's live record.
+        written = client_broker.read_state(args.owner)
         payload.update({'owner': args.owner, 'trace': str(trace),
                         'game_dir': str(game_dir), 'port': args.port,
                         'waited': round(lease.waited, 2) if lease else 0.0, 'state': written})
     finally:
-        if lease is not None and not payload.get('window_id'):
+        if lease is not None:
+            # The lease serializes startup, not the lifetime of a running client.
             lease.release()
-    (PLUGIN / 'runtime-state' / 'logs' / f'client-{args.owner}.json').write_text(
-        json.dumps(payload, ensure_ascii=False), encoding='utf-8')
+    state_log = PLUGIN / 'runtime-state' / 'logs' / f'client-{args.owner}.json'
+    state_log.parent.mkdir(parents=True, exist_ok=True)
+    state_log.write_text(json.dumps(payload, ensure_ascii=False), encoding='utf-8')
     print(json.dumps(payload, ensure_ascii=False), flush=True)
-    if lease is not None:
-        # The lease covers the *start*, not the client's whole life. A launcher
-        # that sat on the lock until its client exited starved every other round
-        # on the machine (observed: one `round_client.py` held it for 49 minutes
-        # and the queued round never started). Ownership of a running client is
-        # recorded in the broker state file; serialisation of *starting* is what
-        # this short-lived lease is for.
-        lease.release()
     return 0 if payload.get('window_id') else 1
 
 

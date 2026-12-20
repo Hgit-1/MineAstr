@@ -7,7 +7,14 @@ import uuid
 from pathlib import Path
 from typing import Any
 
-from astrbot.api import logger
+try:
+    from astrbot.api import logger
+except ModuleNotFoundError as exc:
+    if exc.name != "astrbot":
+        raise
+    # The standalone Minecraft acceptance drivers run without an AstrBot host.
+    import logging
+    logger = logging.getLogger(__name__)
 
 from . import cave_pickup_proof, iron_policy, mining_probe, survival_planner
 
@@ -1610,6 +1617,8 @@ class SurvivalRunner:
         route = run.get("terrain_route")
         nodes = {n["id"] for n in starter.get("nodes", [])} if starter else set()
         health = evidence.get("health", 20)
+        if not route and seek == "stone" and starter is None and "stair_refusal" in run:
+            return survival_planner.terrain_plan("survey_terrain", seek="stone")
         # A hazard stop or an exhausted site is stronger than any remaining
         # descent budget: walk the recorded route out before planning anything
         # else. Both are real results handed back by the JS action.
@@ -1745,9 +1754,40 @@ class SurvivalRunner:
             return survival_planner.terrain_plan("survey_terrain", seek=seek)
         return None
 
+    def _record_terrain_duration(self, run, op, state, reason):
+        if op not in {"mine_descent", "stair_exit", "soil_staircase"}:
+            return
+        sent = (run.get("inflight") or {}).get("sent")
+        elapsed = round(max(0, self.clock() - sent), 3) if isinstance(sent, (float, int)) else None
+        entry = dict(operation=op, seconds=elapsed, state=state, reason=str(reason or state)[:180])
+        run["terrain_history"] = [*run.get("terrain_history", [])[-49:], entry]
+        logger.info("MineAstr terrain %s", entry)
+
+    @staticmethod
+    def _stair_horizontal(point):
+        return isinstance(point, dict) and all(type(point.get(axis)) is int for axis in "xz")
+
+    def _remember_stair_refusal(self, run, origin):
+        site = {axis: origin[axis] for axis in "xz"}
+        sites = run.get("stair_refused_sites", [])
+        if site not in sites:
+            run["stair_refused_sites"] = [*sites[-11:], site]
+
     def _terrain_finished(self, run, node, state, message="", receipt=None):
         op = node["actions"][0]["op"]
         receipt = receipt or {}
+        self._record_terrain_duration(run, op, state, receipt.get("stop_reason") or message)
+        if (op == "soil_staircase" and not run.get("terrain_route")
+                and (state != "completed" or (receipt.get("return_required") is False
+                     and receipt.get("depth") == 0 and not receipt.get("target")))):
+            # Preserve more than the last failed site. Otherwise A→B→A
+            # resets the per-site retry count indefinitely.
+            origin = next((point for point in (receipt.get("position"), (run.get("inflight") or {}).get("origin"),
+                           run.get("survey_cell")) if self._stair_horizontal(point)), {})
+            run["stair_refusal"] = origin
+            run["stair_relocations"] = 0
+            if origin:
+                self._remember_stair_refusal(run, origin)
         if op == "survey_terrain" and state == "failed" and receipt.get("terminal_hazard") in {
             "unsafe_survey_liquid", "unconfirmed_water_landing", "survey_damage_limit",
         }:
@@ -2050,6 +2090,27 @@ class SurvivalRunner:
             run.pop("terrain_surface_retry", None)
             position = (receipt.get("position") if isinstance(receipt, dict) else None) or {}
             new_cell = survey_counts_as_new_cell(run.get("survey_cell"), position)
+            if "stair_refusal" in run:
+                origin = run["stair_refusal"]
+                sites = [origin, *run.get("stair_refused_sites", [])]
+                new_cell = (state == "completed" and self._stair_horizontal(position)
+                            and all(self._stair_horizontal(site)
+                                    and sum((site[axis] - position[axis]) ** 2 for axis in "xz") >= 16
+                                    for site in sites))
+                if new_cell:
+                    run.pop("stair_refusal")
+                    run.pop("stair_relocations", None)
+                else:
+                    if not self._stair_horizontal(origin) and self._stair_horizontal(position):
+                        run["stair_refusal"] = position
+                        self._remember_stair_refusal(run, position)
+                    run["terrain_surface_retry"] = True
+                    run["stair_relocations"] = run.get("stair_relocations", 0) + 1
+                    node["reason"] = "未离开被拒的台阶起点，继续换区"
+                    if run["stair_relocations"] >= self.limits.MAX_RELOCATIONS:
+                        self._update(run, inflight=None, needs_replan=False, state="blocked",
+                                     reason="台阶起点被拒，换区达到上限，未确认水平移动至少 4 格")
+                        return
             if run.get("terrain_last_stop") in TERRAIN_HAZARD_STOPS:
                 # A shaft can run diagonally for many blocks. At round 314 the
                 # first survey ended two cells from the opening, inside the old
@@ -2192,6 +2253,9 @@ class SurvivalRunner:
                     self._update(run, needs_replan=True, reason="浅层探挖已达到次数限制")
                     return
                 run["iron_probe_sites"] = [*used, point]
+            if op == "soil_staircase" and "stair_refusal" in run and not run.get("terrain_route"):
+                self._update(run, needs_replan=True, reason="先离开被拒的台阶起点")
+                return
             task_id = f"surv-{run['run_id']}-{uuid.uuid4().hex[:16]}"
             self._node(run, node, state="active", started=node.get("started") or self.clock())
             if op == "cave_enter":
@@ -2205,7 +2269,7 @@ class SurvivalRunner:
                                  absence_streak=run.get("cave_absence_streak", 0),
                                  spotted=bool(run.get("cave_spotted")),
                                  spent=round(float(run.get("cave_search_spent", 0) or 0), 2))
-            self._update(run, inflight={"task_id": task_id, "node": node["id"], "sent": self.clock(), "tick": evidence["tick"], "epoch": evidence["epoch"]})
+            self._update(run, inflight={"task_id": task_id, "node": node["id"], "sent": self.clock(), "origin": evidence.get("position"), "tick": evidence["tick"], "epoch": evidence["epoch"]})
         # A missing response is ambiguous. Reconcile, never submit it twice.
         try:
             reply = await adapter.submit_survival_action(run["server_id"], run["world_id"], run["run_id"],
@@ -2276,7 +2340,7 @@ class SurvivalRunner:
             if exhausted and node.get("baritone_survey"):
                 self._settle_baritone_survey(run, node, "failed", detail, code=code)
                 return
-            if exhausted and node.get("terrain"):
+            if (exhausted or op == "soil_staircase") and node.get("terrain"):
                 self._terrain_finished(run, node, "failed", detail)
                 return
             if exhausted:
@@ -2388,6 +2452,7 @@ class SurvivalRunner:
                 self._node(run, node, navigation_safety=safety)
         if state in LIVE_TASK:
             if self.clock() - (node.get("started") or inflight["sent"]) > node["budget"]["seconds"]:
+                self._record_terrain_duration(run, node["actions"][0]["op"] if node.get("terrain") else "", "timeout", "动作超过节点运行预算")
                 self._update(run, state="recovering", reason="动作超过节点运行预算，等待 Minecraft 确认取消")
             return
         if state not in {"completed", "failed", "canceled"}:
@@ -2415,7 +2480,10 @@ class SurvivalRunner:
             if node.get("baritone_survey"):
                 self._settle_baritone_survey(run, node, state, task.get("message"), task.get("terrain_result"))
                 return
-            self._terrain_finished(run, node, state, task.get("message"), task.get("terrain_result"))
+            receipt = dict(task.get("terrain_result") or {})
+            if checked.get("position"):
+                receipt["position"] = checked["position"]
+            self._terrain_finished(run, node, state, task.get("message"), receipt)
             return
         if node["id"] == "tools_break_raw_iron" and state == 'completed' and cave_pickup_proof.handoff(run,node,task,inflight,checked):
             # This receipt proves that an ore was broken at this tick, not that the block is still air.

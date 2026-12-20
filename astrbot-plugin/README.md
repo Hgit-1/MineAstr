@@ -17,7 +17,7 @@
 
 1. 确认 AstrBot 已配置可用的聊天模型。在管理面板上传插件 ZIP，启用 **MineAstr Minecraft 群聊桥接**。
 2. 打开 **消息平台 → Minecraft 群聊桥接**。插件默认自动创建并启用 `minecraft` 平台，无需重复添加。
-3. 把 `token` 从 `change-me` 换成随机生成的密钥，复制留用。保存后重启该平台。
+3. 新平台会自动生成密钥。若已有平台仍用 `change-me`，请改成随机密钥，保存后重启平台。
 
 > [!TIP]
 > 已有平台的地址、端口、路径和 Token 在「消息平台」中修改。插件齿轮页的这四项只用于首次创建平台。
@@ -32,6 +32,8 @@
 </details>
 
 ## 最简单配置
+
+同机用户可从插件页的 **link 配对码** 视图勾选「本机快速配置」，在游戏的 **模组列表 → MineAstr → 配置 → 本地服务端 → Link 配对** 中选择「导入并验证」，成功后保存。请勿分享配对码，持码的本机程序能在 120 秒内领取一次 Token。旧版面板没有该入口时，在插件目录运行 `python -m views.link.link_page` 生成地址码，另行填写 Token。详见[配对说明](docs/link-code.md)。
 
 同机运行时，保留默认地址 `ws://127.0.0.1:8765/ws`。根据游戏方式选择一行操作。
 
@@ -111,9 +113,20 @@
 | `agent_companion_autonomous_planning_enabled` | `true` | 动作结束后重新观察并规划下一个可验证原子动作；不后台执行不可逆动作。 |
 | `agent_companion_chat_min_seconds` / `agent_companion_chat_max_seconds` | `20` / `60` | 主动搭话的随机间隔；模型失败时不向游戏报错，而是指数退避。 |
 | `agent_companion_linger_seconds` | `600` | 高层目标完成后继续停留陪伴的时间。 |
+| `agent_companion_persona` | 空 | 主动发言的固定角色设定或语气；不自动继承普通聊天提示词。 |
 | `agent_companion_chat_provider_id` | 空 | 主动对话模型；留空时依次回退到知识分析模型和 AstrBot 默认模型。 |
 
 </details>
+
+连接或任务回执慢时，参见 [分段延迟测量](docs/bridge-timing.md)。
+
+## 独立游戏对话（预览）
+
+在插件设置中把 `game_dialogue_provider_id` 设为独立的轻量聊天 Provider，再把 `game_dialogue_players` 设为允许使用者的 `服务器ID:玩家UUID`（逗号分隔，留空不开放）。选用不同于 AstrBot 主对话的模型；不要把 Provider 名称误当模型路由。服务器 ID 和玩家 UUID 可从服务器配置和授权管理员的玩家列表取得。
+
+玩家发送 `@Aria 聊 这里风景怎么样`（名字也可用已配置的别名，`talk` 亦可）时，只有这条专用入口绕开主消息队列、主会话、记忆插件和工具。每个服务器／玩家仅保留最近 4 轮于进程内存，15 分钟不活跃后不再使用；重载清除。回复公开显示在原服务器，玩家不应在此输入私密内容。不可用、限流或未授权时，不回退到主模型。
+
+普通聊天与现有任务指令保持兼容。独立对话只返回文字，不执行游戏操作；陪伴规划／远程生存可另用现有 `agent_companion_chat_provider_id`，继续由模型选择、游戏端验证动作。已启用原生知识同步或其他旧入口的 Embedding 调用不会因本开关自动消失。
 
 ## AI 玩家与陪伴
 

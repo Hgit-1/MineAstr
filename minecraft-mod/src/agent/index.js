@@ -1,5 +1,8 @@
 'use strict'
 
+const { follow } = require('./follow')
+const { routeTask, nextTaskIndex } = require('./task-routing')
+const pendingTasks = []
 const fs = require('node:fs')
 const crypto = require('node:crypto')
 const http = require('node:http')
@@ -585,7 +588,12 @@ function connectBot() {
           isForbidden
         }))
       }
-      survivalTimer = setInterval(() => void selfCare(), 1000)
+      // Poll deferred steering at game-tick granularity so a short safe gap
+      // between two atomic pathfinder actions doesn't get missed.
+      created.on('physicsTick', () => {
+        if (bot === created && pendingTasks.some(entry => entry.deferred_run_id === activeTask?.run_id)) drainTasks()
+      })
+      survivalTimer = setInterval(() => { drainTasks(); void selfCare() }, 1000)
       survivalTimer.unref?.()
       startWaitingTask()
       reconcileSession()
@@ -830,6 +838,8 @@ function status() {
     position: entity ? vectorJson(entity.position) : null,
     dimension: normalizeDimension(bot?.game?.dimension) || null,
     active_task: taskStatus(activeTask, true),
+    queued_tasks: pendingTasks.map(({ request: { task_id, task_type }, deferred_run_id }) =>
+      ({ task_id, task_type, state: 'queued', routing: deferred_run_id == null ? 'queue' : 'defer' })),
     recent_tasks: Array.from(recentTasks.values()).slice(-10).map(task => taskStatus(task, false)),
     session_policy: sessionPolicy,
     human_player_count: humanPlayerCount,
@@ -967,6 +977,9 @@ function taskStatus(task, includeData) {
       // "下行起点不合格…；no_safe_start", which names nothing.
       ...(receipt.start_refused ? { start_refused: String(receipt.start_refused).slice(0, 48) } : {}),
       ...(Number.isFinite(receipt.depth) ? { depth: receipt.depth } : {}) }
+  }
+  if (task.task_type === 'follow_player' && (receipt || result.data?.follow_metrics)) {
+    result.follow_metrics = receipt || result.data.follow_metrics
   }
   if (!includeData) delete result.data
   return result
@@ -1429,8 +1442,27 @@ function finishTask(runId, ok, message, data = null) {
   // final observation available through the control API, but do not duplicate it
   // onto the line-oriented child-process event stream.
   emit({ type: 'task_finished', task: taskStatus(activeTask, false) })
+  queueMicrotask(drainTasks)
   reconcileSession()
   return true
+}
+
+function inAtomicMovement() {
+  return Boolean(bot?.targetDigBlock || bot?.isUsingHeldItem || bot?.pathfinder?.isMining?.() ||
+    bot?.pathfinder?.isBuilding?.() || bot?.pathfinder?.isInteracting?.())
+}
+
+function drainTasks() {
+  if (!pendingTasks.length || stopping || retreating || hunting || eating) return
+  const index = nextTaskIndex(pendingTasks, activeTask, inAtomicMovement())
+  if (index < 0 || (taskExecution && pendingTasks[index].deferred_run_id !== activeTask?.run_id)) return
+  const { request } = pendingTasks.splice(index, 1)[0]
+  void runTask(request).catch(error => {
+    recentTasks.set(request.task_id, { task_id: request.task_id, task_type: request.task_type,
+      state: 'failed', message: safeError(error) })
+    while (recentTasks.size > 100) recentTasks.delete(recentTasks.keys().next().value)
+    drainTasks()
+  })
 }
 
 async function runTask(input) {
@@ -1448,9 +1480,24 @@ async function runTask(input) {
   if (fencedTasks.has(taskId)) throw new Error('该生存任务已被停止')
   if (activeTask?.task_id === taskId) return { ok: true, accepted: false, duplicate: true, task: activeTask }
   if (recentTasks.has(taskId)) return { ok: true, accepted: false, duplicate: true, task: recentTasks.get(taskId) }
-  if (['waiting_for_connection', 'running', 'suspended'].includes(activeTask?.state)) throw new Error('已有任务正在执行或等待生存条件恢复')
   const regions = taskProtectedRegions(args.protected_regions)
   if (regions.length && type === 'use_item') throw new Error('无明确方块目标的物品使用不能搭配临时禁区')
+  const pending = pendingTasks.find(entry => entry.request.task_id === taskId)
+  if (pending) return { ok: true, duplicate: true, pending: true,
+    routing: pending.deferred_run_id == null ? 'queue' : 'defer', task: { task_id: taskId, state: 'queued' } }
+  let steering = false
+  if (['waiting_for_connection', 'running', 'suspended'].includes(activeTask?.state)) {
+    const route = routeTask(activeTask, input, inAtomicMovement())
+    if (route !== 'steer') {
+      if (pendingTasks.length >= 16) throw new Error('任务队列已满')
+      const request = { ...input, task_id: taskId }
+      pendingTasks.push({ request, deferred_run_id: route === 'defer' ? activeTask.run_id : null })
+      return { ok: true, accepted: true, pending: true, completed: false, routing: route,
+        message: route === 'defer' ? '正在等安全中断点' : '已排队', task: { task_id: taskId, state: 'queued' } }
+    }
+    cancelTask()
+    steering = true
+  }
   const runId = ++taskGeneration
   activeTask = {
     task_id: taskId, task_type: type, run_id: runId, state: 'waiting_for_connection',
@@ -1477,7 +1524,7 @@ async function runTask(input) {
   reconcileSession()
   persistTasks()
   startWaitingTask()
-  return { ok: true, accepted: true, task: activeTask }
+  return { ok: true, accepted: true, task: activeTask, ...(steering ? { routing: 'steer', pending: true, completed: false, message: '已转向' } : {}) }
 }
 
 function startWaitingTask() {
@@ -1521,13 +1568,18 @@ function startWaitingTask() {
         await navigateTask(new Vec3(waypoint.x, waypoint.y, waypoint.z), args, runId)
       } else if (type === 'follow_player') {
         const playerName = String(args.player_name || '').slice(0, 16)
-        const target = bot.players[playerName]?.entity
-        if (!target) throw new Error(`玩家不在可观测范围：${playerName}`)
-        const seconds = parseInteger(args.seconds, 10, 1, 120)
-        const distance = parseInteger(args.distance, 3, 2, 8)
-        bot.pathfinder.setGoal(new goals.GoalFollow(target, distance), true)
-        await taskDelay(seconds * 1000, runId)
-        bot.pathfinder.stop()
+        const movements = new Movements(executingBot)
+        applyNavigationPolicy(movements, executingBot, {
+          allowDigging: false, allowPlacing: false, isForbidden, blockAwareness: awarenessAt,
+          canBreakBlock: () => false, liquidCost: navigationLiquidCost, digCost: navigationDigCost,
+          placeCost: navigationPlaceCost, structureBreakCost: navigationStructureBreakCost
+        })
+        operationResult = await follow(executingBot, playerName, parseInteger(args.distance, 3, 2, 8),
+          parseInteger(args.seconds, 10, 1, 120), {
+            movements, goal: (entity, range) => new goals.GoalFollow(entity, range),
+            forbidden: isForbidden, wait: ms => taskDelay(ms, runId),
+            report: message => { assertTaskActive(runId); activeTask.message = message }
+          })
       } else if (type === 'look_at') {
         const target = new Vec3(finiteNumber(args.x, 'x'), finiteNumber(args.y, 'y'), finiteNumber(args.z, 'z'))
         assertAllowedTarget(target, args.dimension)
@@ -1536,13 +1588,15 @@ function startWaitingTask() {
         await taskDelay(parseInteger(args.milliseconds, 1000, 100, 30000), runId)
       } else if (type === 'eat') {
         if (!await autoEat(true)) throw new Error('背包中没有服务端可安全识别的食物，或当前无需进食')
-      } else if (activeTask.survival && type === 'place_block' && neoForgeNegotiated
-          && ['minecraft:crafting_table', 'minecraft:furnace'].includes(args.item_id)) {
+      } else if (activeTask.survival && type === 'place_block' && neoForgeNegotiated) {
         const target = new Vec3(finiteCoordinate(args.x, 'x'), finiteCoordinate(args.y, 'y'), finiteCoordinate(args.z, 'z'))
         assertAllowedTarget(target, args.dimension)
         // A distant observation is not a license to spend the general travel
         // timeout approaching a workbench site. Replan from the current area.
-        if (bot.entity.position.distanceTo(target) > 4) {
+        // The build driver owns its stance. Walking toward a corner here
+        // can put the bot inside the next cell of the blueprint.
+        if (['minecraft:crafting_table', 'minecraft:furnace'].includes(args.item_id) &&
+            bot.entity.position.distanceTo(target) > 4) {
           await navigateTask(target, { ...args, tolerance: 2, timeout_seconds: 5 }, runId)
         }
         assertTaskActive(runId)
@@ -1551,7 +1605,7 @@ function startWaitingTask() {
           throw new Error(`目标位置属于受保护或高置信人工结构（${refusal?.clause}）`)
         }
         operationResult = await requestServerAuthority('survival_place', {
-          task_suffix: activeTask.task_id.slice(-16), station: args.item_id === 'minecraft:crafting_table' ? 0 : 1
+          task_suffix: activeTask.task_id.slice(-16), station: args.item_id === 'minecraft:crafting_table' ? 0 : args.item_id === 'minecraft:furnace' ? 1 : 2
         })
       } else if (activeTask.survival && SURVIVAL_ACTIONS.has(type)) {
         // Record the op before dispatch so a re-rank inside this action sees the
@@ -1899,7 +1953,8 @@ function startWaitingTask() {
         } } : error?.cave_reason ? { action_error: {
           cave_reason: String(error.cave_reason).slice(0, 32),
           ...(Number.isFinite(error.cave_nearest) ? { cave_nearest: error.cave_nearest } : {}) } } : null
-        finishTask(runId, false, safeError(error), tagged)
+        finishTask(runId, false, safeError(error),
+          error?.followMetrics ? { follow_metrics: error.followMetrics } : tagged)
       }
     } finally {
       executingBot?.clearControlStates()
@@ -1908,6 +1963,7 @@ function startWaitingTask() {
   taskExecution = execution
   const settled = () => {
     if (taskExecution === execution) taskExecution = null
+    drainTasks()
     startWaitingTask()
   }
   void execution.then(settled, settled)
@@ -2159,7 +2215,13 @@ const control = http.createServer(async (request, response) => {
     if (request.url === '/task') return send(response, 202, await runTask(body))
     if (request.url === '/cancel') {
       const id = String(body.task_id || '')
-      if (!id) return send(response, 200, cancelTask())
+      if (!id) {
+        for (const { request: queued } of pendingTasks.splice(0)) {
+          recentTasks.set(queued.task_id, { task_id: queued.task_id, task_type: queued.task_type, state: 'canceled' })
+        }
+        while (recentTasks.size > 100) recentTasks.delete(recentTasks.keys().next().value)
+        return send(response, 200, cancelTask())
+      }
       if (!/^surv-[a-f0-9]{32}-[a-f0-9]{16}$/.test(id)) throw new Error('无效的生存任务标识')
       fencedTasks.add(id)
       if (fencedTasks.size > 256) fencedTasks.delete(fencedTasks.values().next().value)

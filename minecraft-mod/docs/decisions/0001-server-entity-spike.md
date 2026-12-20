@@ -72,3 +72,7 @@
 Phase 0 不删除任何生产转译代码，实际删除量 **0 行**。候选替换范围包括 `MineAstrAgentManager` 中的进程/HTTP 管理、`MineAstrAgentInventoryAuthority` 的 HMAC 路径与 `src/agent` 执行器；它们暂时全部保留作为迁移回退，只有功能、保护事件和真实性能矩阵达标后才逐项退役。
 
 本次新增的有限 Java 导航不是最终导航选型。Phase 1 前仍需评估增量 A*、路径预算、Mod 碰撞、门/楼梯、区块加载策略及玩家形态实体的可靠生命周期。
+
+## 2026-12-19 Linux 复测
+
+本地 headless GameTest 再次通过 1 条真实世界流程，实验 ZIP 构建成功。138 个控制器 tick 的平均值约 129 微秒、最大约 6.27 毫秒；Node 子进程为 0。恢复依然是同一 GameTest 内的 NBT 重载，不是两次独立启动；与前一次 Windows 数据不能直接作提速对比。暂不启用新后端。下一步先补同机同负载对照及真实客户端/专服重启，再决定是否进入 Phase 1。

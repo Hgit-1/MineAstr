@@ -3,7 +3,7 @@
 设计目标：
 * 零额外依赖（只用标准库 http.server），`python -m views.link.link_page` 即可起服务；
 * 所有业务逻辑放在 :mod:`views.link.link_codec`，本文件只做 HTTP 编排，便于测试；
-* token 只以摘要形式离开浏览器，服务端不回显、不落盘明文。
+* 页面生成接口只返回 token 摘要，记录中不保存明文。
 """
 
 from __future__ import annotations
@@ -47,7 +47,8 @@ STATIC_FILES = {
 class LinkPageService:
     """页面业务层。probe 可注入假探测结果，测试不访问网络。"""
 
-    def __init__(self, store_path: Path, probe=None, defaults: dict | None = None):
+    def __init__(self, store_path: Path, probe=None, defaults: dict | None = None, *, protocol: int | None = None):
+        self.protocol = protocol
         self.store_path = Path(store_path)
         self.probe = probe
         self.defaults = dict(defaults or {})
@@ -91,9 +92,13 @@ class LinkPageService:
             server_id = str(body.get("serverId") or "minecraft")
             name = str(body.get("serverName") or "")
             path = str(body.get("path") or "/ws")
-            proto = int(body.get("proto") or 2)
+            proto = int(body.get("proto") or 1)
+            if self.protocol is not None and proto != self.protocol:
+                return HTTPStatus.BAD_REQUEST, {"ok": False, "kind": "protocol", "message": "当前桥接只支持协议 1"}
             token = body.get("token") or None
             passphrase = body.get("passphrase") or None
+            if (token and not isinstance(token, str)) or (passphrase and not isinstance(passphrase, str)):
+                raise ValueError("口令和 Token 应为文本")
             if isinstance(token, str) and not token.strip():
                 token = None
             if isinstance(passphrase, str) and not passphrase.strip():
@@ -105,7 +110,10 @@ class LinkPageService:
             kind = getattr(exc, "kind", "format")
             message = getattr(exc, "args", [str(exc)])[0]
             return HTTPStatus.BAD_REQUEST, {"ok": False, "kind": kind, "message": str(message)}
-        reach = codec.reachability_hint(host, self.probe)
+        if host in ("127.0.0.1", "localhost") and self.probe is None:
+            reach = {"available": True, "message": "本机模式，未探测公网。请在游戏中验证连接。"}
+        else:
+            reach = codec.reachability_hint(host, self.probe)
         digest = codec.token_digest(token) if token else None
         # 速配模式（无口令）用码内公开盐派生密钥，等于不加密内容：token 摘要、
         # 主机名、端口、显示名都能被任何拿到码的人读出来。这条提示必须跟着
@@ -139,6 +147,8 @@ class LinkPageService:
             passphrase = None
         try:
             payload, meta = codec.decode_full(raw, passphrase)
+            if self.protocol is not None and payload["proto"] != self.protocol:
+                return HTTPStatus.BAD_REQUEST, {"ok": False, "kind": "protocol", "message": "桥接协议不兼容，请使用协议 1"}
         except (codec.LinkCodeError, TypeError, ValueError) as exc:
             kind = getattr(exc, "kind", "format")
             return HTTPStatus.BAD_REQUEST, {

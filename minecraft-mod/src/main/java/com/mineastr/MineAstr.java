@@ -69,8 +69,12 @@ public final class MineAstr {
     @SubscribeEvent
     public void onServerStarted(ServerStartedEvent event) {
         entitySpike.start(event.getServer());
+        if (FMLEnvironment.dist == Dist.CLIENT && !event.getServer().isDedicatedServer()) {
+            MineAstrLocalAccess.load(event.getServer());
+        }
         if (!event.getServer().isDedicatedServer()
                 && FMLEnvironment.dist == Dist.CLIENT
+                && MineAstrLocalAccess.mode(event.getServer()) == MineAstrLocalAccess.Mode.OFF
                 && !MineAstrClientConfig.LOCAL_WORLD_SERVER_ENABLED.getAsBoolean()) {
             LOGGER.info("MineAstr 本地世界服务端桥接默认关闭；可在客户端配置界面中启用。");
             return;
@@ -80,6 +84,7 @@ public final class MineAstr {
 
     @SubscribeEvent
     public void onServerStopping(ServerStoppingEvent event) {
+        MineAstrLocalAccess.clear(event.getServer());
         entitySpike.close();
         bridge.stop();
     }

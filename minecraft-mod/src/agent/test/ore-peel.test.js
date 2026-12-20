@@ -230,20 +230,20 @@ test('ore that is already visible produces no peel', () => {
 //
 // The older one-block peel is retained here as a historical geometry fixture;
 // the live descent must not use that information to choose a cut.
-test('a descent reaches exposed iron through ordinary steps without an ore-directed peel', async () => {
+async function runOrdinaryDescent(oreName) {
   const removed = new Set()
   const walked = []
-  const peeled = []
+  const trace = []
   const ore = new Vec3(6, 59, 0)
   // A stone column the stair cuts into, with the ore embedded in its face.
   const bot = {
     entity: { position: new Vec3(.5, 64, .5), height: 1.62, onGround: true },
     entities: {}, health: 20,
     registry: { blocksByName: { iron_ore: { id: 17 } } },
-    findBlocks: () => [ore],
+    findBlocks: () => oreName === 'iron_ore' ? [ore] : [],
     blockAt: p => {
       const key = p.toString()
-      if (p.equals(ore)) return { position: p, name: 'iron_ore', boundingBox: 'block', getProperties: () => ({}) }
+      if (p.equals(ore)) return { position: p, name: oreName, boundingBox: 'block', getProperties: () => ({}) }
       const open = removed.has(key)
       const name = open || p.y > 63 ? 'air' : 'stone'
       return { position: p, name, boundingBox: name === 'air' ? 'empty' : 'block', getProperties: () => ({}) }
@@ -277,16 +277,25 @@ test('a descent reaches exposed iron through ordinary steps without an ore-direc
     digSoil: async (p, recheck) => {
       assert.ok(recheck(), `cut recheck failed at ${p}`)
       removed.add(p.toString())
-      peeled.push(p.toString())
+      trace.push(['cut', p.toString()])
     },
-    navigate: async p => { walked.push(p); bot.entity.position = p.offset(.5, 0, .5) },
+    navigate: async p => { walked.push(p); trace.push(['walk', p.toString()]); bot.entity.position = p.offset(.5, 0, .5) },
   }
   const result = await executeSurvivalAction(bot, 'mine_descent', {}, options)
+  return { result, walked, events, ore, trace }
+}
+
+test('hidden iron and stone select identical actions until the iron is actually exposed', async () => {
+  const { result, walked, events, ore, trace } = await runOrdinaryDescent('iron_ore')
+  const stone = await runOrdinaryDescent('stone')
+  assert.deepEqual(stone.trace.slice(0, trace.length), trace,
+    'a hidden ore block cannot change the order of cuts or walks before the visible-iron stop')
+  assert.notEqual(stone.result.stop_reason, 'iron_visible')
   assert.equal(result.stop_reason, 'iron_visible',
     'the descent has to end on a visible iron face, not exhaust its depth budget')
   assert.ok(result.target && result.target.equals(ore), 'the reported target is the real ore')
   assert.ok(walked.length > 1, 'the shaft was actually cut, not stubbed')
-  assert.equal(events.filter(event => event.type === 'survival_ore_peel').length, 0,
+  assert.equal(events.filter(event => ['survival_ore_peel', 'survival_sight_recheck'].includes(event.type)).length, 0,
     'a hidden ore coordinate must not trigger a special excavation')
 })
 
@@ -343,4 +352,43 @@ test('a staircase site that never cut a block does not lock out the next cell', 
   // remembered-site refusal without trying.
   assert.equal(first, second,
     `a refused site must not change how the next cell is judged (first=${first}, second=${second})`)
+})
+
+test('a remembered iron face is rechecked only after one verified, safe obstruction is removed', async () => {
+  const { reopenSight } = require('../survival-actions')
+  const ore = new Vec3(3, 65, 0)
+  const blocker = new Vec3(2, 65, 0)
+  let cuts = 0
+  const blockAt = p => {
+    const name = p.equals(ore) ? 'iron_ore' : !cuts && p.equals(blocker) ? 'dirt' : 'air'
+    return { name, position: p, shapes: name === 'air' ? [] : [[0, 0, 0, 1, 1, 1]], boundingBox: name === 'air' ? 'empty' : 'block', getProperties: () => ({}) }
+  }
+  const bot = botFor(blockAt, [0, 64, 0], [[3, 65, 0]])
+  bot.world = rayWorld(blockAt)
+  const { options, events } = optionsFor({ digSoil: async (p, check) => {
+    assert.ok(p.equals(blocker) && check())
+    cuts++
+  } })
+  const route = { reported: new Set(), points: [] }
+  assert.equal(await reopenSight(bot, options, route), null)
+  route.lastGlimpse = ore
+  route.points.push(blocker.offset(0, 1, 0))
+  assert.equal(await reopenSight(bot, options, route), null)
+  route.points = []
+  const rejected = { ...route }
+  assert.equal(await reopenSight(bot, { ...options, digSoil: async () => {
+    throw new Error('server refused the optional cut')
+  } }, rejected), null)
+  assert.equal(cuts, 0)
+  assert.equal(events.at(-1).outcome, 'cut_rejected')
+  assert.equal(await reopenSight(bot, options, rejected), null, 'one optional cut attempt per descent')
+  const canceled = { ...route }
+  await assert.rejects(reopenSight(bot, { ...options, digSoil: async () => {
+    throw new Error('transport canceled')
+  }, assertActive: () => { throw new Error('task canceled') } }, canceled), /task canceled/)
+
+  assert.deepEqual(await reopenSight(bot, options, route), ore)
+  assert.equal(cuts, 1)
+  assert.equal(events.at(-1).seen, true)
+  assert.equal(events.at(-1).outcome, 'iron_visible')
 })

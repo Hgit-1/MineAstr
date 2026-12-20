@@ -114,6 +114,26 @@ ADAPTER, COORDINATOR = _load_adapter_module()
 
 
 class MinecraftAdapterEventTests(unittest.IsolatedAsyncioTestCase):
+    async def test_agent_commands_require_a_unique_target(self):
+        from unittest.mock import AsyncMock
+        manager = ADAPTER.MinecraftConnectionManager("bot", 100)
+        class Socket:
+            closed = False
+        first, second, duplicate = Socket(), Socket(), Socket()
+        await manager.register(first, {"server_id": "managed"})
+        await manager.register(second, {"server_id": "outside"})
+        manager._query_ws = AsyncMock(return_value={"ok": True})
+        for operation in ("agent_task", "agent_status", "agent_cancel"):
+            with self.assertRaisesRegex(RuntimeError, "指定"):
+                await manager.query(operation)
+        manager._query_ws.assert_not_awaited()
+        await manager.query("agent_cancel", "outside", {"approved_by_admin": True})
+        self.assertIs(second, manager._query_ws.await_args.args[0])
+        await manager.register(duplicate, {"server_id": "outside"})
+        with self.assertRaisesRegex(RuntimeError, "多个连接"):
+            await manager.query("agent_task", "outside")
+        self.assertEqual(1, manager._query_ws.await_count)
+
     def setUp(self):
         COORDINATOR.server_events.clear()
         COORDINATOR.region_chats.clear()
@@ -128,6 +148,27 @@ class MinecraftAdapterEventTests(unittest.IsolatedAsyncioTestCase):
         self.adapter.connection_manager = object()
         self.events = []
         self.adapter.commit_event = self.events.append
+
+    async def test_local_pairing_is_loopback_only_single_use_and_expires(self):
+        from unittest.mock import patch
+        self.adapter.host = "0.0.0.0"
+        self.adapter.token = "example"
+        with self.assertRaises(ValueError):
+            self.adapter.issue_local_link("code")
+        self.adapter.host = "127.0.0.1"
+        self.adapter.issue_local_link("code")
+        self.assertFalse(self.adapter.consume_local_link("code", "192.168.1.2"))
+        self.assertFalse(self.adapter.consume_local_link("wrong", "127.0.0.1"))
+        self.assertTrue(self.adapter.consume_local_link("code", "127.0.0.1"))
+        self.assertFalse(self.adapter.consume_local_link("code", "127.0.0.1"))
+        with patch.object(ADAPTER.time, "monotonic", return_value=0):
+            self.adapter.issue_local_link("another")
+        with patch.object(ADAPTER.time, "monotonic", return_value=121):
+            self.assertFalse(self.adapter.consume_local_link("another", "127.0.0.1"))
+
+    async def test_agent_chat_echo_does_not_become_user_event(self):
+        await self.adapter._handle_chat({"content": "internal", "source": "mineastr_agent"})
+        self.assertEqual(self.events, [])
 
     def test_plugin_operational_config_reaches_adapter_created_later(self):
         ADAPTER.configure_plugin_operational_settings({
@@ -264,6 +305,56 @@ class MinecraftAdapterEventTests(unittest.IsolatedAsyncioTestCase):
         observed = await self.adapter.observe_agent(None, 99)
         self.assertTrue(observed["ok"])
         self.assertEqual(["agent_observe"], calls)
+
+    async def test_agent_status_poll_cannot_outlive_completion_budget(self):
+        import asyncio
+        from unittest.mock import AsyncMock
+
+        cancelled = asyncio.Event()
+
+        async def slow_status(_server_id):
+            try:
+                await asyncio.sleep(10)
+            finally:
+                cancelled.set()
+
+        self.adapter.query_agent_status = AsyncMock(side_effect=slow_status)
+        reply = await asyncio.wait_for(
+            self.adapter._wait_for_agent_task("server", {"ok": True, "data": {}}, "id", 0.025),
+            timeout=0.5,
+        )
+        self.assertTrue(cancelled.is_set())
+        self.assertTrue(reply["data"]["pending"])
+        self.assertIn("可能仍在执行", reply["data"]["error"])
+        self.adapter.query_agent_status.assert_awaited_once_with("server")
+
+    async def test_query_timing_separates_dispatch_receipt_and_timeout(self):
+        import asyncio
+        import json
+        from unittest.mock import patch
+
+        manager = ADAPTER.MinecraftConnectionManager("AstrBot", 1000)
+
+        class Socket:
+            closed = False
+            respond = True
+
+            async def send_str(self, text):
+                if self.respond:
+                    data = json.loads(text)
+                    await manager.resolve_query({"message_id": data["message_id"], "ok": True})
+
+        ws = Socket()
+        with patch.object(ADAPTER.logger, "debug") as debug:
+            self.assertTrue((await manager._query_ws(ws, "agent_status", timeout=0.1))["ok"])
+            ws.respond = False
+            with self.assertRaises(asyncio.TimeoutError):
+                await manager._query_ws(ws, "agent_status", timeout=0.001)
+        records = [entry.args[0] % entry.args[1:] for entry in debug.call_args_list]
+        self.assertEqual(2, sum("stage=query_dispatch" in row for row in records))
+        self.assertEqual(1, sum("stage=query_receipt" in row for row in records))
+        self.assertEqual(1, sum("stage=query_total" in row and "outcome=timeout" in row for row in records))
+        self.assertFalse(manager._pending_queries)
 
     async def test_companion_and_event_queries_use_typed_protocol(self):
         calls = []

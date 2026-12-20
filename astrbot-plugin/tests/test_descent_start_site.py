@@ -50,6 +50,46 @@ class DescentStartSiteTests(unittest.IsolatedAsyncioTestCase):
                                        "minecraft:cobblestone": 8,
                                        "minecraft:crafting_table": 1}}
 
+    def refused_stair(self, x=0):
+        origin = {"x": x, "y": 65, "z": 0}
+        self.run["inflight"] = {"sent": self.now - 3, "origin": origin}
+        node = runner.survival_planner.terrain_plan("soil_staircase")[0]
+        self.run["nodes"] = [node]
+        self.probe._terrain_finished(self.run, node, "failed", "起点已尝试")
+        self.assertEqual(self.run["terrain_history"][-1]["seconds"], 3)
+
+    def survey(self, x):
+        node = runner.survival_planner.terrain_plan("survey_terrain", seek="stone")[0]
+        self.run["nodes"] = [node]
+        self.probe._terrain_finished(self.run, node, "completed", receipt={"position": {"x": x, "y": 60, "z": 0}})
+
+    def test_stair_retry_requires_real_horizontal_movement(self):
+        self.refused_stair()
+        self.survey(1)
+        self.assertIn("stair_refusal", self.run)
+        self.assertEqual(self.probe._terrain_route(self.run, self.evidence, None, "stone")[0]["id"], "survey_terrain")
+        self.survey(4)
+        self.assertNotIn("stair_refusal", self.run)
+
+    def test_stair_relocation_does_not_rearm_a_previously_rejected_site(self):
+        self.refused_stair(0)
+        self.survey(8)
+        self.assertNotIn("stair_refusal", self.run)
+        self.refused_stair(8)
+        self.survey(0)
+        self.assertIn("stair_refusal", self.run, "going back to A must not count as a fresh site")
+        self.assertEqual(self.probe._terrain_route(self.run, self.evidence, None, "stone")[0]["id"],
+                         "survey_terrain")
+        self.survey(12)
+        self.assertNotIn("stair_refusal", self.run)
+
+    def test_stair_relocation_stops_after_bounded_attempts(self):
+        self.refused_stair()
+        for _ in range(self.probe.limits.MAX_RELOCATIONS):
+            self.survey(0)
+        self.assertEqual(self.run["state"], "blocked")
+        self.assertIn("换区达到上限", self.run["reason"])
+
     def finish(self, receipt):
         node = runner.survival_planner.terrain_plan("mine_descent")[0]
         self.run["nodes"] = [node]

@@ -1,4 +1,14 @@
 {
+  "agent_steer_prefix": {
+    "description": "转向请求前缀，例如 @Aria ST 去洞口",
+    "type": "string",
+    "default": "ST"
+  },
+  "agent_controllers": {
+    "description": "授权转向的控制者，逗号分隔的平台 ID 和用户 ID，例如 minecraft:玩家UUID",
+    "type": "string",
+    "default": ""
+  },
   "auto_enable_platform": {
     "description": "自动创建并启用 Minecraft 平台",
     "type": "bool",
@@ -220,6 +230,24 @@
     "type": "int",
     "hint": "目标完成后 Agent 继续陪伴与聊天的时间，默认 600 秒。",
     "default": 600
+  },
+  "game_dialogue_provider_id": {
+    "description": "独立游戏对话 Provider ID",
+    "type": "string",
+    "hint": "请选择与主对话不同的模型。@Aria 聊 和 @Aria talk 仅使用该模型。留空或模型不可用时不回复，也不转入主对话。",
+    "default": ""
+  },
+  "game_dialogue_players": {
+    "description": "独立游戏对话玩家白名单",
+    "type": "string",
+    "hint": "逗号分隔 server_id:玩家UUID；留空不允许任何人使用独立游戏对话。",
+    "default": ""
+  },
+  "agent_companion_persona": {
+    "description": "主动陪伴发言风格",
+    "type": "string",
+    "hint": "可填固定语气或角色设定，留空使用默认风格。不自动继承普通对话的完整提示词。",
+    "default": ""
   },
   "agent_companion_chat_provider_id": {
     "description": "陪伴对话 Provider ID",

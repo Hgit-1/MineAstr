@@ -51,6 +51,9 @@ final class MineAstrSurvival {
     private String token = "";
     private String authorizedType = "";
     private JsonObject authorizedArgs;
+    // Only successful placements in this lease may be checked after a
+    // subsequent layer obscures them. Never disclose an unrelated block.
+    private final java.util.Map<ResourceKey<Level>, java.util.Map<BlockPos, String>> placed = new java.util.HashMap<>();
     private boolean crafted;
     private UUID botId;
     private boolean revoking;
@@ -79,6 +82,11 @@ final class MineAstrSurvival {
         @Override public CompoundTag save(CompoundTag tag, HolderLookup.Provider lookup) {
             tag.putUUID("id", id);
             return tag;
+        }
+        static String existing(MinecraftServer server) {
+            var saved = server.overworld().getDataStorage().get(
+                    new SavedData.Factory<>(WorldId::new, WorldId::load), "mineastr_survival_world");
+            return saved == null ? null : saved.id.toString();
         }
         static String get(MinecraftServer server) {
             return server.overworld().getDataStorage().computeIfAbsent(
@@ -124,8 +132,10 @@ final class MineAstrSurvival {
 
     private boolean available(MinecraftServer server) {
         return !server.isDedicatedServer() && !server.isPublished() && privateEndpoint.getAsBoolean()
-                && MineAstrConfig.ENABLE_SINGLEPLAYER_SURVIVAL.getAsBoolean()
-                && MineAstrConfig.AGENT_FULL_AUTONOMY.getAsBoolean();
+                && (MineAstrLocalAccess.mode(server) == MineAstrLocalAccess.Mode.SURVIVAL
+                    || (MineAstrLocalAccess.mode(server) == MineAstrLocalAccess.Mode.OFF
+                        && MineAstrConfig.ENABLE_SINGLEPLAYER_SURVIVAL.getAsBoolean()
+                        && MineAstrConfig.AGENT_FULL_AUTONOMY.getAsBoolean()));
     }
 
     private ServerPlayer readyBot(MinecraftServer server) {
@@ -207,6 +217,12 @@ final class MineAstrSurvival {
                 biome -> data.addProperty("biome", biome.location().toString()));
         data.addProperty("deaths", progress.deaths());
         data.addProperty("remaining", progress.expired() ? 0 : progress.remaining());
+        var position = new JsonObject();
+        position.addProperty("x", bot.getBlockX());
+        position.addProperty("y", bot.getBlockY());
+        position.addProperty("z", bot.getBlockZ());
+        data.add("position", position);
+        data.addProperty("stable_stance", stationStance(bot, false));
         data.addProperty("health", bot.getHealth());
         data.addProperty("food", bot.getFoodData().getFoodLevel());
         data.add("milestones", progress.marks());
@@ -218,6 +234,7 @@ final class MineAstrSurvival {
         }
         data.add("inventory", items);
         var blocks = new JsonObject();
+        var supports = new com.google.gson.JsonArray();
         var filledFrames = new com.google.gson.JsonArray();
         var workstations = new com.google.gson.JsonArray();
         var stationPockets = new com.google.gson.JsonArray();
@@ -229,12 +246,24 @@ final class MineAstrSurvival {
                 if (!entry.getKey().matches("[a-z][a-z0-9_-]{0,47}")) throw new IllegalArgumentException("无效目标标识");
                 var target = entry.getValue().getAsJsonObject();
                 var pos = point(target);
-                if (!visible(bot, pos, text(target, "dimension")) && !visibleResource(bot, pos, text(target, "dimension"))) continue;
+                String dim = text(target, "dimension");
+                if (!visible(bot, pos, dim) && !visibleResource(bot, pos, dim)) {
+                    var level = bot.serverLevel();
+                    String expected = placed.getOrDefault(level.dimension(), java.util.Map.of()).get(pos);
+                    if (expected != null && dim.equals(level.dimension().location().toString())
+                            && pos.closerToCenterThan(bot.position(), 18) && level.hasChunkAt(pos)
+                            && !agent.insideForbiddenRegion(dim, pos.getX(), pos.getY(), pos.getZ())
+                            && BuiltInRegistries.BLOCK.getKey(level.getBlockState(pos).getBlock()).toString().equals(expected)) {
+                        blocks.addProperty(entry.getKey(), expected);
+                    }
+                    continue;
+                }
                 var state = bot.serverLevel().getBlockState(pos);
                 var name = BuiltInRegistries.BLOCK.getKey(state.getBlock()).toString();
                 boolean pocket = dryWorksite && state.isAir() && stationPocket(bot, pos, text(target, "dimension"));
                 // Both ordinary and cave air are empty; never report plants or snow as air.
                 blocks.addProperty(entry.getKey(), state.isAir() ? "minecraft:air" : name);
+                if (stableDrySupport(bot.serverLevel(), pos)) supports.add(entry.getKey());
                 if (dryWorksite && bot.canInteractWithBlock(pos, 0.0D)) {
                     if (state.is(Blocks.FURNACE) || state.is(Blocks.CRAFTING_TABLE)) workstations.add(entry.getKey());
                     if (pocket) stationPockets.add(entry.getKey());
@@ -243,6 +272,7 @@ final class MineAstrSurvival {
             }
         }
         data.add("blocks", blocks);
+        data.add("supports", supports);
         data.add("filled_frames", filledFrames);
         data.addProperty("dry_worksite", dryWorksite);
         data.add("workstations", workstations);
@@ -488,6 +518,32 @@ final class MineAstrSurvival {
         throw new IllegalStateException("背包中没有已授权的工作站");
     }
 
+    private net.minecraft.world.phys.BlockHitResult buildHit(ServerPlayer bot, BlockPos target, String dimension) {
+        var level = bot.serverLevel();
+        var eye = bot.getEyePosition();
+        for (var side : net.minecraft.core.Direction.values()) {
+            var support = target.relative(side);
+            var face = side.getOpposite();
+            if (!level.hasChunkAt(support) || !bot.canInteractWithBlock(support, 0)
+                    || !level.mayInteract(bot, support) || !level.getWorldBorder().isWithinBounds(support)
+                    || agent.insideForbiddenRegion(dimension, support.getX(), support.getY(), support.getZ())
+                    || !level.getBlockState(support).isFaceSturdy(level, support, face)) continue;
+            var centre = Vec3.atCenterOf(support).add(Vec3.atLowerCornerOf(face.getNormal()).scale(.485));
+            for (double[] offset : STATION_AIM) {
+                var aim = switch (face.getAxis()) {
+                    case X -> centre.add(0, offset[0], offset[1]);
+                    case Y -> centre.add(offset[0], 0, offset[1]);
+                    case Z -> centre.add(offset[0], offset[1], 0);
+                };
+                if (aim.distanceTo(eye) > bot.blockInteractionRange()) continue;
+                var hit = level.clip(new ClipContext(eye, aim, ClipContext.Block.OUTLINE, ClipContext.Fluid.ANY, bot));
+                if (hit.getType() == HitResult.Type.BLOCK && hit.getBlockPos().equals(support)
+                        && hit.getDirection() == face) return hit;
+            }
+        }
+        return null;
+    }
+
     /**
      * Place one build-palette block on an observed air cell.
      *
@@ -501,29 +557,27 @@ final class MineAstrSurvival {
     private JsonObject placeBuildBlock(ServerPlayer bot, JsonObject args, String requested, net.minecraft.world.level.block.Block block) {
         var level = bot.serverLevel();
         var target = point(authorizedArgs);
-        var floor = target.below();
         var dimension = text(authorizedArgs, "dimension");
-        if (bot.gameMode.getGameModeForPlayer() != GameType.SURVIVAL || !bot.isAlive() || bot.isSleeping()
-                || !visible(bot, target, dimension)
+        if (bot.gameMode.getGameModeForPlayer() != GameType.SURVIVAL || !stationStance(bot, false)
+                || bot.isSleeping() || !visible(bot, target, dimension)
                 || agent.insideForbiddenRegion(dimension, target.getX(), target.getY(), target.getZ())
-                || agent.insideForbiddenRegion(dimension, floor.getX(), floor.getY(), floor.getZ())
-                || !level.getBlockState(target).isAir()
-                || !level.getBlockState(floor).isFaceSturdy(level, floor, net.minecraft.core.Direction.UP)) {
+                || !level.getBlockState(target).isAir() || !level.mayInteract(bot, target)) {
             throw new IllegalStateException("没有可见且可以安全放置该方块的位置");
         }
-        var hit = new net.minecraft.world.phys.BlockHitResult(Vec3.atCenterOf(floor).add(0, .5, 0),
-                net.minecraft.core.Direction.UP, floor, false);
-        if (!bot.canInteractWithBlock(floor, 0.0D) || !level.mayInteract(bot, floor) || !level.mayInteract(bot, target)) {
-            throw new IllegalStateException("方块放置位置不在原版交互范围内");
-        }
+        var hit = buildHit(bot, target, dimension);
+        if (hit == null) throw new IllegalStateException("没有可见且可交互的坚固支撑面");
         for (var stack : bot.getInventory().items) {
             if (!stack.is(block.asItem())) continue;
             crafted = true;
             int before = stack.getCount();
             var context = new net.minecraft.world.item.context.UseOnContext(level, bot,
                     net.minecraft.world.InteractionHand.MAIN_HAND, stack, hit) {};
-            stack.useOn(context);
+            var interaction = stack.useOn(context);
             if (!level.getBlockState(target).is(block) || stack.getCount() >= before) {
+                MineAstr.LOGGER.info("Build refused target={} hit={} face={} result={} bot={} entities={}", target,
+                        hit.getBlockPos(), hit.getDirection(), interaction, bot.position(),
+                        level.getEntities(bot, new net.minecraft.world.phys.AABB(target)).stream()
+                                .map(e -> e.getType().toString()).toList());
                 throw new IllegalStateException("原版交互未成功放置该方块");
             }
             bot.getInventory().setChanged();
@@ -531,6 +585,7 @@ final class MineAstrSurvival {
             var result = new JsonObject();
             result.addProperty("operation", "place_block");
             result.addProperty("item_id", requested);
+            placed.computeIfAbsent(level.dimension(), ignored -> new java.util.HashMap<>()).put(target, requested);
             result.addProperty("position", target.toShortString());
             return result;
         }
@@ -576,6 +631,16 @@ final class MineAstrSurvival {
             if (!registered(bot, kind, text(args, key))) throw new IllegalArgumentException("物品或配方不在原版注册表中");
         }
         switch (type) {
+            case "goto" -> {
+                if (args.has("tolerance")) {
+                    number(args, "tolerance", 0, 2);
+                    keys.add("tolerance");
+                }
+                if (args.has("timeout_seconds")) {
+                    number(args, "timeout_seconds", 1, 260);
+                    keys.add("timeout_seconds");
+                }
+            }
             case "craft" -> { keys.add("count"); number(args, "count", 1, 16); }
             case "hunt" -> { keys.add("mob"); if (!QUARRY.contains(text(args, "mob"))) throw new IllegalArgumentException("不能主动攻击该生物"); }
             case "dragon_fight" -> {
@@ -867,6 +932,7 @@ final class MineAstrSurvival {
         captureBinding = null;
         closeRecording();
         run = token = authorizedType = "";
+        placed.clear();
         authorizedArgs = null;
         botId = null;
         progress = null;
