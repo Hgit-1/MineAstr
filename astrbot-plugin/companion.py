@@ -8,6 +8,11 @@ from typing import Any, Callable
 
 from astrbot.api import logger
 
+if __package__:
+    from .background_model import generate_background
+else:
+    from background_model import generate_background
+
 
 STATE_PATH = Path("data") / "plugin_data" / "astrbot_plugin_mineastr" / "companion_sessions.json"
 # 不可逆动作按「改世界」与「动资源」两类各自限流。两组都要求确认，
@@ -463,7 +468,6 @@ class CompanionCoordinator:
         )
 
     async def _generate(self, adapter: Any, prompt: str) -> Any:
-        generator = getattr(self.context, "llm_generate", None)
         provider_id = str(self._value("agent_companion_chat_provider_id", "") or "").strip()
         if not provider_id:
             provider_id = str(getattr(adapter, "knowledge_chat_provider_id", "") or "").strip()
@@ -476,15 +480,7 @@ class CompanionCoordinator:
             raise RuntimeError("未配置可用于陪伴对话的模型")
         # Internal planning is stateless. Never create a chat event, reuse a
         # conversation ID or append tools, recalled memories or retries to it.
-        lookup = getattr(self.context, "get_provider_by_id", None)
-        if callable(lookup):
-            provider = lookup(provider_id)
-            if not callable(getattr(provider, "text_chat", None)):
-                raise RuntimeError("指定的后台模型不支持独立文本请求")
-            return await asyncio.wait_for(provider.text_chat(prompt=prompt, contexts=[]), timeout=60.0)
-        if not callable(generator):
-            raise RuntimeError("当前 AstrBot 未提供 llm_generate")
-        return await asyncio.wait_for(generator(chat_provider_id=provider_id, prompt=prompt), timeout=60.0)
+        return await generate_background(self.context, provider_id, prompt)
 
     async def _run(self) -> None:
         while not self._closed:

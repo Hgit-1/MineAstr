@@ -9,6 +9,11 @@ from typing import Any
 
 from astrbot.api import logger
 
+if __package__:
+    from .background_model import generate_background
+else:
+    from background_model import generate_background
+
 
 DATA_ROOT = Path("data") / "plugin_data" / "astrbot_plugin_mineastr" / "worldmind"
 SAFE_ACTIONS = {
@@ -351,9 +356,6 @@ class WorldMindCoordinator:
         return skill
 
     async def _compile_with_model(self, adapter: Any, trace: dict[str, Any]) -> dict[str, Any] | None:
-        generator = getattr(self.context, "llm_generate", None)
-        if not callable(generator):
-            return None
         provider_id = str(self._value("worldmind_provider_id", "") or getattr(adapter, "knowledge_chat_provider_id", ""))
         if not provider_id:
             get_provider = getattr(self.context, "get_using_provider", None)
@@ -370,7 +372,7 @@ class WorldMindCoordinator:
             f"当前可学习动作白名单：{sorted(TRACE_ALLOWED_ACTIONS)}；所有坐标必须来自示范实际事件。\n"
             f"轨迹：{json.dumps(trace, ensure_ascii=False)[:16000]}"
         )
-        result = await asyncio.wait_for(generator(chat_provider_id=provider_id, prompt=prompt), timeout=60)
+        result = await generate_background(self.context, provider_id, prompt)
         text = str(getattr(result, "completion_text", None) or getattr(result, "text", None)
                    or (result.get("completion_text") if isinstance(result, dict) else result) or "").strip()
         if text.startswith("```"):

@@ -14,7 +14,7 @@ api.logger = types.SimpleNamespace(
 )
 package_name = "mineastr_worldmind_testpkg"
 package = types.ModuleType(package_name)
-package.__path__ = []
+package.__path__ = [str(Path(__file__).resolve().parents[1])]
 sys.modules[package_name] = package
 knowledge = types.ModuleType(f"{package_name}.knowledge")
 knowledge.get_knowledge_coordinator = lambda: None
@@ -71,6 +71,20 @@ class WorldMindTests(unittest.IsolatedAsyncioTestCase):
     async def asyncTearDown(self):
         await self.coordinator.close()
         self.temp.cleanup()
+
+    async def test_trace_compilation_uses_independent_requests(self):
+        from unittest.mock import AsyncMock
+        chat = AsyncMock(return_value='{"skill_id": "mine"}')
+        primary = AsyncMock()
+        self.coordinator.context = types.SimpleNamespace(
+            get_provider_by_id=lambda key: types.SimpleNamespace(text_chat=chat) if key == "compiler" else None,
+            llm_generate=primary,
+        )
+        self.adapter.knowledge_chat_provider_id = "compiler"
+        result = await self.coordinator._compile_with_model(self.adapter, {"events": []})
+        self.assertEqual("mine", result["skill_id"])
+        self.assertEqual([], chat.await_args.kwargs["contexts"])
+        primary.assert_not_called()
 
     def test_skill_validator_rejects_commands_l3_and_non_list_conditions(self):
         base = {

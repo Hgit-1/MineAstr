@@ -16,6 +16,11 @@ from typing import Any, Callable
 import aiohttp
 from astrbot.api import logger
 
+if __package__:
+    from .background_model import generate_background
+else:
+    from background_model import generate_background
+
 
 KNOWLEDGE_DIR = Path("data") / "plugin_data" / "astrbot_plugin_mineastr" / "knowledge"
 KNOWLEDGE_CATEGORIES = ("mods", "items", "blocks", "entities", "fluids", "recipes")
@@ -904,9 +909,6 @@ class KnowledgeCoordinator:
         return sorted(candidates, key=lambda url: (0 if any(key in url.casefold() for key in keywords) else 1, len(url)))[:MAX_SITE_PAGES]
 
     async def _llm_text(self, adapter: Any, prompt: str) -> str:
-        generator = getattr(self.context, "llm_generate", None)
-        if not callable(generator):
-            raise RuntimeError("当前 AstrBot 未提供 llm_generate")
         provider_id = str(getattr(adapter, "knowledge_chat_provider_id", "") or "").strip()
         if not provider_id:
             get_using_provider = getattr(self.context, "get_using_provider", None)
@@ -916,7 +918,7 @@ class KnowledgeCoordinator:
                 provider_id = str(getattr(meta, "id", "") or "").strip()
         if not provider_id:
             raise RuntimeError("未配置可用于知识分析的聊天模型")
-        result = await generator(chat_provider_id=provider_id, prompt=prompt)
+        result = await generate_background(self.context, provider_id, prompt)
         if isinstance(result, str):
             return result
         for name in ("completion_text", "text", "content"):

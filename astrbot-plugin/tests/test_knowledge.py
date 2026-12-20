@@ -478,6 +478,27 @@ class KnowledgeTests(unittest.IsolatedAsyncioTestCase):
                 "https://example.com/start", allowed_origin="https://example.com"
             )
 
+    async def test_background_analysis_never_reuses_context_or_falls_back_on_provider_error(self):
+        from unittest.mock import AsyncMock
+        async def chat(*, prompt, contexts):
+            self.assertEqual([], contexts)
+            contexts.append("previous analysis")
+            return {"text": prompt}
+
+        primary = AsyncMock()
+        provider = types.SimpleNamespace(text_chat=chat)
+        self.coordinator.context = types.SimpleNamespace(
+            get_provider_by_id=lambda key: provider if key == "analysis" else None,
+            llm_generate=primary,
+        )
+        adapter = types.SimpleNamespace(knowledge_chat_provider_id="analysis")
+        for _ in range(10):
+            self.assertEqual("task", await self.coordinator._llm_text(adapter, "task"))
+        adapter.knowledge_chat_provider_id = "missing"
+        with self.assertRaisesRegex(RuntimeError, "独立文本请求"):
+            await self.coordinator._llm_text(adapter, "task")
+        primary.assert_not_called()
+
     async def test_llm_uses_active_chat_provider_when_not_configured(self):
         calls = []
 
