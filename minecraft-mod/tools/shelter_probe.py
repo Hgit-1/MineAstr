@@ -20,50 +20,83 @@ async def build_shelter(driver, runner, run, report=print, *, gather_from_empty=
         return dict(x=x, y=y + offset, z=z, dimension='minecraft:overworld')
 
     state = await sample()
-    inventory = state['inventory']
-    material = 'minecraft:cobblestone'
-    if gather_from_empty:
-        # Dirt is a valid full construction block and needs no pre-seeded tool.
-        # All 38 blocks (35 target cells + three temporary steps) must come
-        # from normal digging/collection, verified by the server's inventory.
-        if any(inventory.values()):
-            raise RuntimeError('从零验收要求开局背包为空')
-        if not state.get('stable_stance'):
-            raise RuntimeError('采集前需要稳定站位')
-        material = 'minecraft:dirt'
-        gather = await driver.gather(runner, run, {material: 38})
-        report('gather', gather)
-        state = await sample()
-        inventory = state['inventory']
-        if gather['missing_after'] or inventory.get(material, 0) < 38:
-            raise RuntimeError('正常采集未获足够材料；停止，未进入放置')
-    if not state.get('stable_stance') or inventory.get(material, 0) < 35 or inventory.get('minecraft:dirt', 0) < 3:
-        raise RuntimeError(f'需要稳定站位、35 个 {material} 和 3 泥土')
-    for dx, dz in ((0, 1), (1, 0), (-1, 0), (0, -1)):
-        layers, steps = blueprint(state['position'], dx, dz)
-        plan = dict.fromkeys(sum(layers, []), material)
-        ground = layers[0] + steps[:2]
-        proof = await sample(targets={f'g{i}': point(k, -1) for i, k in enumerate(ground)})
-        if len(proof.get('supports', [])) != len(ground):
-            continue
-        targets = {**plan, **dict.fromkeys(steps, 'minecraft:dirt')}
-        air = await driver.evidence(runner, run, targets)
-        if len(air) == 38 and all(v == 'minecraft:air' or v.endswith('_leaves') for v in air.values()):
-            def distance(pair):
-                target = point(pair[0])
-                return sum((target[a] - state['position'][a]) ** 2 for a in 'xyz')
+    if gather_from_empty and any(state['inventory'].values()):
+        raise RuntimeError('从零验收要求开局背包为空')
+    if not state.get('stable_stance') or state.get('dimension') != 'minecraft:overworld':
+        raise RuntimeError('采集或建造前需要主世界稳定站位')
+    material = 'minecraft:dirt' if gather_from_empty else 'minecraft:cobblestone'
+    origin = state['position']
 
-            for key, item in sorted(air.items(), key=distance):
-                if item.endswith('_leaves'):
-                    ok, why = await driver.edit(runner, run, 'dig_block', point(key), 'minecraft:air')
-                    report('clear', key, ok, why)
-                    if not ok:
-                        raise RuntimeError(why)
-            air = await driver.evidence(runner, run, targets)
-        if len(air) == 38 and set(air.values()) == {'minecraft:air'}:
-            break
-    else:
+    async def check_ground(ground):
+        targets = {f'g{i}': point(k, -1) for i, k in enumerate(ground)}
+        proof = await sample(targets=targets)
+        return set(targets) == set(proof.get('supports', []))
+
+    async def find_plot():
+        # Try the current stance first, then nearby level sites. Check all
+        # supports, including the temporary stairs, before reserving a plot.
+        offsets = sorted((x*x + z*z, x, z) for x in range(-2, 3) for z in range(-2, 3)
+                         if x*x + z*z <= 4)
+        for _, x, z in offsets:
+            start = {**origin, 'x': origin['x'] + x, 'z': origin['z'] + z}
+            for dx, dz in ((0, 1), (1, 0), (-1, 0), (0, -1)):
+                layers, steps = blueprint(start, dx, dz)
+                ground = layers[0] + steps[:2]
+                if not await check_ground(ground):
+                    continue
+                plan = dict.fromkeys(sum(layers, []), material)
+                targets = {**plan, **dict.fromkeys(steps, 'minecraft:dirt')}
+                air = await driver.evidence(runner, run, targets)
+                if air.keys() == targets.keys() and all(
+                        v == 'minecraft:air' or v.endswith('_leaves') for v in air.values()):
+                    return start, layers, steps, ground, plan, targets
         raise RuntimeError('没有可见、干燥、平整且无障碍的场地')
+
+    start, layers, steps, ground, plan, targets = await find_plot()
+
+    async def ensure_start():
+        proof = await sample()
+        if proof['position'] != start:
+            result = await driver.walk_to(runner, run, point(steps[1]), tolerance=0, seconds=12)
+            report('return', result)
+            if not result.get('ok'):
+                raise RuntimeError('未能安全到达预留场地')
+            proof = await sample()
+        if (proof['position'] != start or not proof.get('stable_stance')
+                or proof.get('dimension') != 'minecraft:overworld' or not await check_ground(ground)):
+            raise RuntimeError('场地支撑或站位改变，停止建造')
+
+    await ensure_start()
+    if gather_from_empty:
+        # All 35 target blocks and three temporary steps must come from
+        # normal survival gathering. Never harvest the plot's own supports.
+        protected = {tuple(point(k, -1)[axis] for axis in 'xyz') for k in ground}
+        gather = await driver.gather(runner, run, {material: 38}, protected=protected)
+        report('gather', gather)
+        if gather['missing_after'] or (await sample())['inventory'].get(material, 0) < 38:
+            raise RuntimeError('正常采集未获足够材料；停止，未进入放置')
+        await ensure_start()
+
+    inventory = (await sample())['inventory']
+    if inventory.get(material, 0) < 35 or inventory.get('minecraft:dirt', 0) < 3:
+        raise RuntimeError(f'需要 35 个 {material} 和 3 泥土')
+    air = await driver.evidence(runner, run, targets)
+    if air.keys() != targets.keys() or any(v != 'minecraft:air' and not v.endswith('_leaves')
+                                           for v in air.values()):
+        raise RuntimeError('场地已变化，停止建造')
+
+    def distance(key):
+        target = point(key)
+        return sum((target[a] - start[a]) ** 2 for a in 'xyz')
+
+    for key in sorted(air, key=distance):
+        if air[key].endswith('_leaves'):
+            ok, why = await driver.edit(runner, run, 'dig_block', point(key), 'minecraft:air')
+            report('clear', key, ok, why)
+            if not ok:
+                raise RuntimeError(why)
+    if await driver.evidence(runner, run, targets) != dict.fromkeys(targets, 'minecraft:air'):
+        raise RuntimeError('场地清理未通过服务端核验')
 
     async def place(key):
         ok, why = await driver.place(runner, run, key, plan.get(key, 'minecraft:dirt'))
@@ -77,7 +110,8 @@ async def build_shelter(driver, runner, run, report=print, *, gather_from_empty=
         if not result.get('ok'):
             raise RuntimeError('未确认到达安全站位')
 
-    if (await sample())['position'] != state['position']:
+    proof = await sample()
+    if proof['position'] != start or not proof.get('stable_stance') or not await check_ground(ground):
         raise RuntimeError('清理后站位已改变，需要重新检查场地')
     for key in layers[0]:
         await place(key)

@@ -46,17 +46,18 @@ class BuildTests(unittest.IsolatedAsyncioTestCase):
         driver.inventory = AsyncMock(side_effect=[{}, {}, {}, {}, {dirt: 1}, {dirt: 1}, {dirt: 1}, {dirt: 1}])
         invalid = dict(x=1, y=63, z=2, dimension='minecraft:overworld')
         other = {**invalid, 'x': 2}
-        driver.dig_candidate = AsyncMock(side_effect=[invalid, other])
+        runner = SimpleNamespace(_query=AsyncMock(return_value={'position': {'y': 64}}))
+        driver.surface_dirt = AsyncMock(side_effect=[invalid, other])
         driver.edit = AsyncMock(side_effect=[(False, 'not reachable'), (True, '')])
         driver.action_receipt = AsyncMock(return_value=(True, ''))
 
-        result = await driver.gather(None, {'run_id': 'a'}, {dirt: 1})
+        result = await driver.gather(runner, {'run_id': 'a'}, {dirt: 1})
         self.assertEqual(result['dug'], 1)
         self.assertEqual(result['missing_after'], {})
         self.assertEqual(result['collect_failures'], [])
-        self.assertIn((1, 63, 2), driver.dig_candidate.await_args.kwargs['excluded'])
+        self.assertIn((1, 63, 2), driver.surface_dirt.await_args.kwargs['excluded'])
         driver.action_receipt.assert_awaited_once_with(
-            None, {'run_id': 'a'}, 'collect_items', dict(item_id=dirt, max_count=1, radius=8))
+            runner, {'run_id': 'a'}, 'collect_items', dict(item_id=dirt, max_count=1, radius=8))
 
     async def test_gather_matches_actual_drop_not_a_similar_rock(self):
         observed = {'position': {'x': 4.5, 'y': 64, 'z': 0.5}, 'visible_blocks': [
@@ -70,17 +71,50 @@ class BuildTests(unittest.IsolatedAsyncioTestCase):
         candidate = await driver.dig_candidate(runner, {}, 'cobblestone', excluded={(2, 63, 0)})
         self.assertEqual(candidate['x'], 3)
 
-    async def test_fresh_shelter_fails_closed_when_collection_is_short(self):
-        driver = SimpleNamespace(adapter=None, gather=AsyncMock(return_value={'missing_after': {'minecraft:dirt': 1}}),
-                                 place=AsyncMock())
-        runner = SimpleNamespace(_query=AsyncMock(side_effect=[
-            dict(stable_stance=True, inventory={}),
-            dict(stable_stance=True, inventory={'minecraft:dirt': 37}),
-        ]))
-        with self.assertRaisesRegex(RuntimeError, '未进入放置'):
-            await build_shelter(driver, runner, {}, report=lambda *_: None, gather_from_empty=True)
-        driver.gather.assert_awaited_once_with(runner, {}, {'minecraft:dirt': 38})
-        driver.place.assert_not_awaited()
+    async def test_surface_dirt_stays_in_one_layer_and_checks_support(self):
+        driver = BuildRun(None, None, {}, Path('.'), '')
+        origin = dict(x=0, y=64, z=0)
+        proof = dict(position={**origin, 'y': 63}, stable_stance=True, dimension='minecraft:overworld')
+        soil = dict(proof, supports=['d1', 'd2'], blocks={
+            'd0': 'minecraft:dirt', 'd1': 'minecraft:sand', 'd2': 'minecraft:grass_block'})
+        runner = SimpleNamespace(_query=AsyncMock(side_effect=[proof, soil]))
+        target = await driver.surface_dirt(runner, {}, origin, excluded={(-1, 63, 0)})
+        targets = runner._query.await_args.kwargs['targets']
+        self.assertEqual(target, targets['d2'])
+        self.assertLessEqual(len(targets), 48)
+        for cell in targets.values():
+            self.assertEqual(cell['y'], 63)
+            self.assertNotIn((cell['x'], cell['z']), [(0, 0), (-1, 0)])
+        for changed in (dict(position=origin), dict(stable_stance=False)):
+            runner._query = AsyncMock(side_effect=[proof, {**soil, **changed}])
+            self.assertIsNone(await driver.surface_dirt(runner, {}, origin, excluded=set()))
+
+    async def test_fresh_shelter_protects_plot_and_fails_closed(self):
+        start = dict(x=0, y=64, z=0)
+        layers, steps = blueprint(start, 0, 1)
+        for count in (37, 38):
+            state = dict(stable_stance=True, inventory={}, position=start, dimension='minecraft:overworld')
+
+            async def query(*args, targets=None):
+                supports = list(targets or {})
+                if state['inventory'] and supports:
+                    supports.pop()  # site damaged while collecting
+                return dict(state, supports=supports)
+
+            async def gather(*args, **kwargs):
+                state['inventory'] = {'minecraft:dirt': count}
+                return {'missing_after': {}}
+
+            driver = SimpleNamespace(adapter=None, gather=AsyncMock(side_effect=gather),
+                                     evidence=AsyncMock(return_value=dict.fromkeys(
+                                         sum(layers, []) + steps, 'minecraft:air')), place=AsyncMock())
+            runner = SimpleNamespace(_query=query)
+            with self.assertRaisesRegex(RuntimeError, '未进入放置' if count == 37 else '场地支撑'):
+                await build_shelter(driver, runner, {}, report=lambda *_: None, gather_from_empty=True)
+            protected = driver.gather.await_args.kwargs['protected']
+            self.assertEqual(len(protected), 11)
+            self.assertIn((0, 63, 0), protected)
+            driver.place.assert_not_awaited()
 
     async def test_connected_wrong_save_never_gets_a_build_lease(self):
         session = Session(':96', Path('test.log'), 'Expected')

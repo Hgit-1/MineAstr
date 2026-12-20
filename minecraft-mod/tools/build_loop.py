@@ -502,8 +502,9 @@ class BuildRun:
         visited = []
         candidates = []
         site_file = self.out_dir / 'site.json'
+        save = Path(os.environ.get('MINEASTR_GAME_DIR') or ROOT / 'run') / 'saves' / self.session.world_name
         shell([sys.executable, str(TOOLS / 'find_build_site.py'),
-               str(ROOT / 'run' / 'saves' / self.session.world_name),
+               str(save),
                '--footprint', str(self.footprint), '--foot-y', str(origin['y']),
                # The Bot is not at the world's recorded spawn (it was 42 blocks
                # away on this save), so the search has to be centred on the Bot
@@ -533,7 +534,7 @@ class BuildRun:
                 if fallback_footprint >= self.footprint:
                     continue
                 shell([sys.executable, str(TOOLS / 'find_build_site.py'),
-                       str(ROOT / 'run' / 'saves' / self.session.world_name),
+                       str(save),
                        '--footprint', str(fallback_footprint), '--foot-y', str(origin['y']),
                        '--origin', f"{origin['x']},{origin['z']}",
                        '--near', '8', '--far', '16', '--budget', str(self.max_edits),
@@ -646,13 +647,21 @@ class BuildRun:
             if short not in craft_plan.RAW_SOURCES:
                 continue
             rejected = set(protected)
+            # Harvest only one layer of exposed soil. Never tunnel down as
+            # the bot steps into its own excavation to pick up the drops.
+            if short == 'dirt':
+                proof = await runner._query(self.adapter, run, 'evidence')
+                origin = proof['position']
             for _ in range(max(30, wanted[item] * 2)):
                 have = await self.inventory(runner, run)
                 before = have.get(item, 0)
                 need = wanted[item] - before
                 if need <= 0:
                     break
-                candidate = await self.dig_candidate(runner, run, short, excluded=rejected)
+                if short == 'dirt':
+                    candidate = await self.surface_dirt(runner, run, origin, excluded=rejected)
+                else:
+                    candidate = await self.dig_candidate(runner, run, short, excluded=rejected)
                 if candidate is None:
                     report['dig_failures'].append(f'{short}: 视野内没有其他可采的该方块')
                     break
@@ -727,6 +736,34 @@ class BuildRun:
                 report['failures'].append(f"{step['item']}: {error}")
             await asyncio.sleep(1.0)
         return report
+
+    async def surface_dirt(self, runner, run, origin, *, excluded):
+        """Use visible server cells even when the client's camera misses the floor."""
+        proof = await runner._query(self.adapter, run, 'evidence')
+        if not proof.get('stable_stance') or proof.get('dimension') != 'minecraft:overworld':
+            return None
+        feet = proof['position']
+        y = origin['y'] - 1
+        if feet['y'] not in (y, y + 1):
+            return None
+        # Prefer compact excavations close to the return point.
+        cells = sorted(((feet['x'] + dx - origin['x']) ** 2 + (feet['z'] + dz - origin['z']) ** 2,
+                        dx * dx + dz * dz, feet['x'] + dx, feet['z'] + dz)
+                       for dx in range(-3, 4) for dz in range(-3, 4)
+                       if 0 < dx * dx + dz * dz <= 10 and
+                       (feet['x'] + dx, y, feet['z'] + dz) not in excluded)
+        targets = {f'd{i}': dict(x=x, y=y, z=z, dimension='minecraft:overworld')
+                   for i, (_, _, x, z) in enumerate(cells)}
+        if not targets:
+            return None
+        sample = await runner._query(self.adapter, run, 'evidence', targets=targets)
+        if not sample.get('stable_stance') or sample.get('position') != feet:
+            return None
+        for key, target in targets.items():
+            if (key in sample.get('supports', []) and sample.get('blocks', {}).get(key) in
+                    {'minecraft:dirt', 'minecraft:grass_block', 'minecraft:mycelium', 'minecraft:podzol'}):
+                return target
+        return None
 
     async def dig_candidate(self, runner, run, short: str, *, excluded=()) -> dict | None:
         """The nearest visible block the server will let the Bot dig.
