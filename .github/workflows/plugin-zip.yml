@@ -27,7 +27,10 @@ jobs:
           python -m zipfile -t astrbot_plugin_mineastr.zip
           python -m zipfile -e astrbot_plugin_mineastr.zip "$RUNNER_TEMP/plugin-zip-check"
           cd "$RUNNER_TEMP/plugin-zip-check"
+          # NumPy is used by the offline training fixtures, not the live plugin.
+          python -m pip install -r requirements.txt numpy
           python -W error::DeprecationWarning -m unittest discover -s tests
+          node --test tests/*.test.js
       - uses: actions/upload-artifact@v7.0.2
         with:
           name: astrbot_plugin_mineastr-${{ github.sha }}
